@@ -36,6 +36,8 @@ type Account struct {
 	AppSecret      string   `json:"app_secret"`
 	UserID         int      `json:"user_id"`
 	PendingSecrets []string `json:"-"` // Temporary storage, not persisted to disk
+
+	LastBundleSHA256 string `json:"last_bundle_sha256,omitempty"`
 }
 
 // getExeDir returns the directory where the executable is located.

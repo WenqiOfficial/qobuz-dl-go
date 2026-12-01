@@ -1,8 +1,12 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"mime"
+	"net/http"
 	"os"
 	"regexp"
 	"sort"
@@ -42,9 +46,9 @@ func FetchSecrets(proxyURL string, useProxySite bool) (string, []string, error) 
 	return appID, secrets, err
 }
 
-// FetchSecretCandidates scrapes app credentials and keeps timezone metadata.
-func FetchSecretCandidates(proxyURL string, useProxySite bool) (string, []SecretCandidate, error) {
-	appID, candidates, _, err := FetchSecretCandidatesAndPrivateKey(proxyURL, useProxySite)
+// FetchSecretCandidates optionally reports the SHA-256 of each downloaded player bundle.
+func FetchSecretCandidates(proxyURL string, useProxySite bool, observeBundle func(string)) (string, []SecretCandidate, error) {
+	appID, candidates, _, err := fetchPlayerCredentials(proxyURL, useProxySite, observeBundle)
 	return appID, candidates, err
 }
 
@@ -60,31 +64,36 @@ func FetchSecretsAndPrivateKey(proxyURL string, useProxySite bool) (string, []st
 
 // FetchSecretCandidatesAndPrivateKey scrapes app_id, ordered secrets and OAuth private_key.
 func FetchSecretCandidatesAndPrivateKey(proxyURL string, useProxySite bool) (string, []SecretCandidate, string, error) {
+	return fetchPlayerCredentials(proxyURL, useProxySite, nil)
+}
+
+func fetchPlayerCredentials(proxyURL string, useProxySite bool, observeBundle func(string)) (string, []SecretCandidate, string, error) {
 	client := req.NewClient()
 	if proxyURL != "" {
 		client.SetProxyURL(proxyURL)
 	}
-
-	// Determine base URL
-	playBaseURL := "https://play.qobuz.com"
-	playBaseURLProxy := "https://play-qobuz.wenqi.icu"
-
-	// Try proxy first if enabled
+	proxySite := ""
 	if useProxySite {
-		appID, secrets, privateKey, err := fetchSecretCandidatesFromHost(client, playBaseURLProxy)
-		if err == nil {
-			return appID, secrets, privateKey, nil
+		proxySite = "https://play-qobuz.wenqi.icu"
+	}
+	return fetchPlayerCredentialsFromHosts(client, proxySite, "https://play.qobuz.com", observeBundle)
+}
+
+func fetchPlayerCredentialsFromHosts(client *req.Client, proxySite, directSite string, observeBundle func(string)) (string, []SecretCandidate, string, error) {
+	if proxySite != "" {
+		appID, secrets, privateKey, err := fetchSecretCandidatesFromHost(client, proxySite, observeBundle)
+		if err == nil || errors.Is(err, ErrRateLimited) {
+			return appID, secrets, privateKey, err
 		}
 		fmt.Fprintln(os.Stderr, "CDN proxy failed for secrets, falling back to direct...")
 	}
 
-	// Direct connection
-	return fetchSecretCandidatesFromHost(client, playBaseURL)
+	return fetchSecretCandidatesFromHost(client, directSite, observeBundle)
 }
 
 // fetchSecretsFromHost fetches secrets from a specific host.
 func fetchSecretsFromHost(client *req.Client, baseURL string) (string, []string, string, error) {
-	appID, candidates, privateKey, err := fetchSecretCandidatesFromHost(client, baseURL)
+	appID, candidates, privateKey, err := fetchSecretCandidatesFromHost(client, baseURL, nil)
 	secrets := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
 		secrets = append(secrets, candidate.Value)
@@ -92,11 +101,14 @@ func fetchSecretsFromHost(client *req.Client, baseURL string) (string, []string,
 	return appID, secrets, privateKey, err
 }
 
-func fetchSecretCandidatesFromHost(client *req.Client, baseURL string) (string, []SecretCandidate, string, error) {
+func fetchSecretCandidatesFromHost(client *req.Client, baseURL string, observeBundle func(string)) (string, []SecretCandidate, string, error) {
 	// 1. Get Login Page to find bundle URL
 	resp, err := client.R().Get(baseURL + "/login")
 	if err != nil {
 		return "", nil, "", err
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return "", nil, "", responseError(resp, "player/login")
 	}
 
 	matches := bundleURLRegex.FindStringSubmatch(resp.String())
@@ -116,9 +128,15 @@ func fetchSecretCandidatesFromHost(client *req.Client, baseURL string) (string, 
 	if err != nil {
 		return "", nil, "", err
 	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return "", nil, "", responseError(resp, "player/bundle")
+	}
 	bundleContent := resp.String()
 
 	appID := extractAppID(bundleContent)
+	if observeBundle != nil && resp.StatusCode == http.StatusOK && isPlayerScript(resp.GetContentType(), bundleContent, appID != "") {
+		observeBundle(fmt.Sprintf("%x", sha256.Sum256(resp.Bytes())))
+	}
 	if appID == "" {
 		return "", nil, "", fmt.Errorf("app ID not found in bundle")
 	}
@@ -220,6 +238,22 @@ func fetchSecretCandidatesFromHost(client *req.Client, baseURL string) (string, 
 	}
 
 	return appID, validSecrets, privateKey, nil
+}
+
+func isPlayerScript(contentType, body string, recognized bool) bool {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(body), "\uFEFF"))
+	if trimmed == "" || strings.HasPrefix(trimmed, "<") {
+		return false
+	}
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	switch mediaType {
+	case "text/javascript", "application/javascript", "application/x-javascript", "text/ecmascript", "application/ecmascript":
+		return true
+	case "", "application/octet-stream", "text/plain":
+		return recognized
+	default:
+		return false
+	}
 }
 
 func extractAppID(bundleContent string) string {

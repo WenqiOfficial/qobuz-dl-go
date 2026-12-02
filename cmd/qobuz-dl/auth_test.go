@@ -15,6 +15,7 @@ import (
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/api"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/auth"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/config"
+	"github.com/WenqiOfficial/qobuz-dl-go/internal/version"
 )
 
 type authDoctorTestEnv struct {
@@ -335,5 +336,72 @@ func TestAuthDoctorOmitsMalformedCachedFingerprint(t *testing.T) {
 	}
 	if strings.Contains(output.String(), `"step": "bundle"`) || strings.Contains(output.String(), malformed) {
 		t.Fatalf("unexpected bundle data: %s", output.String())
+	}
+}
+
+func TestAuthDoctorCLIOutput(t *testing.T) {
+	originalVersion := version.Version
+	version.Version = "dev"
+	t.Cleanup(func() { version.Version = originalVersion })
+	digest := strings.Repeat("ab", 32)
+	for _, test := range []struct {
+		name       string
+		outputFlag string
+		limited    bool
+	}{
+		{"successful JSON", "--json", false},
+		{"rate-limited JSON", "--json", true},
+		{"text", "--json=false", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := setupAuthDoctorTest(t, func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/track/getFileUrl":
+					writer.WriteHeader(http.StatusUnauthorized)
+				case "/user/login":
+					if test.limited {
+						writer.Header().Set("Retry-After", "45")
+						writer.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					_, _ = io.WriteString(writer, `{"user_auth_token":"test-token"}`)
+				default:
+					t.Errorf("unexpected request to %s", request.URL.Path)
+				}
+			}, &config.Account{AppID: "test-app", AppSecret: "test-secret", UserToken: "test-token", LastBundleSHA256: digest})
+
+			var output bytes.Buffer
+			root := newRootCommand()
+			root.SetOut(&output)
+			root.SetArgs([]string{"auth", "doctor", test.outputFlag})
+			err := executeCLI(root)
+			var wantErr error
+			if test.limited {
+				wantErr = api.ErrRateLimited
+			}
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("executeCLI() error = %v", err)
+			}
+			if env.Saves.Load() != 0 || env.Fetches.Load() != 0 {
+				t.Fatalf("saves = %d, fetches = %d", env.Saves.Load(), env.Fetches.Load())
+			}
+			if test.outputFlag == "--json=false" {
+				if !strings.Contains(output.String(), "[CACHED] bundle") || !strings.Contains(output.String(), "Qobuz DL Go v") {
+					t.Fatalf("unexpected text output: %s", &output)
+				}
+				return
+			}
+			var reports []authDiagnostic
+			if err := json.Unmarshal(output.Bytes(), &reports); err != nil {
+				t.Fatalf("CLI stdout is not a JSON document: %v\n%s", err, &output)
+			}
+			wantStatus := "ok"
+			if test.limited {
+				wantStatus = "rate_limited"
+			}
+			if len(reports) == 0 || reports[len(reports)-1].Step != "token" || reports[len(reports)-1].Status != wantStatus {
+				t.Fatalf("missing %s token result in %s", wantStatus, &output)
+			}
+		})
 	}
 }

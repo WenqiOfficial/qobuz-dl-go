@@ -104,11 +104,8 @@ func fetchSecretsFromHost(client *req.Client, baseURL string) (string, []string,
 func fetchSecretCandidatesFromHost(client *req.Client, baseURL string, observeBundle func(string)) (string, []SecretCandidate, string, error) {
 	// 1. Get Login Page to find bundle URL
 	resp, err := client.R().Get(baseURL + "/login")
-	if err != nil {
+	if err := checkResponse(resp, err, "player/login"); err != nil {
 		return "", nil, "", err
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return "", nil, "", responseError(resp, "player/login")
 	}
 
 	matches := bundleURLRegex.FindStringSubmatch(resp.String())
@@ -125,11 +122,8 @@ func fetchSecretCandidatesFromHost(client *req.Client, baseURL string, observeBu
 
 	// 2. Get Bundle JS
 	resp, err = client.R().Get(bundleURL)
-	if err != nil {
+	if err := checkResponse(resp, err, "player/bundle"); err != nil {
 		return "", nil, "", err
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return "", nil, "", responseError(resp, "player/bundle")
 	}
 	bundleContent := resp.String()
 

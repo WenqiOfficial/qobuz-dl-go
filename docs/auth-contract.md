@@ -84,14 +84,19 @@ date. A past date allows an immediate retry. The initial credential check uses
 its existing 500 ms delay if the header is missing or malformed. A second 429
 ends the check with the new wait time. A 429 from the player page or script
 also ends that request chain. The CLI and `auth doctor --json` include the wait
-in the error detail.
+in the error detail. Once the client receives a 429, the status and wait time
+still apply if the connection closes before the response body is complete.
+In JSON mode, stdout contains a single diagnostics array on success or failure.
+The CLI skips its usual version and update footer in this mode.
 
 When authentication already fetches the public player script, the client hashes
 its contents with SHA-256. A successful setup that saves the account also saves
 this digest in the optional `last_bundle_sha256` field. `auth doctor` reports
 whether it observed the fingerprint during this run or read it from the saved
-account. A cached fingerprint identifies the last observed build. Credential
-validity still comes from the usual online check.
+account. The digest covers the bytes served on the route used for that request.
+A run with `--nosave` or a failed account save keeps the new observation
+separate from the last saved fingerprint in memory. The usual online check
+determines credential validity.
 
 ## Failure behavior
 

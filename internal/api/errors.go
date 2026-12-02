@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +96,17 @@ func (e *StatusError) Unwrap() error {
 	}
 }
 
+func checkResponse(resp *req.Response, err error, endpoint string) error {
+	if resp != nil && resp.IsErrorState() {
+		return responseError(resp, endpoint)
+	}
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		return &url.Error{Op: requestErr.Op, URL: endpoint, Err: requestErr.Err}
+	}
+	return err
+}
+
 func responseError(resp *req.Response, endpoint string) error {
 	message := responseMessage(resp)
 	statusErr := &StatusError{
@@ -102,6 +114,17 @@ func responseError(resp *req.Response, endpoint string) error {
 		Message:  message,
 		Endpoint: endpoint,
 		Kind:     classifyStatus(resp.StatusCode, message, endpoint),
+	}
+	if endpoint == "user/login" && resp.Request != nil {
+		decoded, _ := url.QueryUnescape(message)
+		for _, key := range []string{"email", "password", "user_auth_token"} {
+			value := resp.Request.QueryParams.Get(key)
+			if value != "" && (strings.Contains(message, value) ||
+				strings.Contains(decoded, value) || strings.Contains(message, url.QueryEscape(value))) {
+				statusErr.Message = http.StatusText(resp.StatusCode)
+				break
+			}
+		}
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		if values := resp.Header.Values("Retry-After"); len(values) == 1 {

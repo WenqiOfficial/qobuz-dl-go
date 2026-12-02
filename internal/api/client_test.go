@@ -1,10 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -233,6 +235,48 @@ func TestLoginDoesNotRetryRejectedCredentials(t *testing.T) {
 			_, err := client.Login("user@example.com", "wrong-password")
 			if err == nil || requests.Load() != 1 {
 				t.Fatalf("error = %v, requests = %d; want one rejected request", err, requests.Load())
+			}
+		})
+	}
+}
+
+func TestLoginErrorsKeepCredentialsOutOfDiagnostics(t *testing.T) {
+	const email = "listener@example.test"
+	const password = "private+pass&word"
+	const token = "private+user&token"
+	for _, mode := range []string{"password", "token"} {
+		t.Run(mode, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writer.Header().Set("Retry-After", "8")
+				writer.WriteHeader(http.StatusTooManyRequests)
+				_ = json.NewEncoder(writer).Encode(map[string]string{"message": "100% of quota used for " + request.URL.RequestURI()})
+			}))
+			t.Cleanup(server.Close)
+			client := newTestClient(server.URL)
+			login := func() error {
+				if mode == "password" {
+					_, err := client.Login(email, password)
+					return err
+				}
+				_, err := client.LoginWithToken(token)
+				return err
+			}
+			statusErr := login()
+			if !errors.Is(statusErr, ErrRateLimited) || !strings.Contains(statusErr.Error(), "retry after 8s") {
+				t.Fatalf("expected rate limit with wait time, got %v", statusErr)
+			}
+			server.Close()
+			transportErr := login()
+			var requestErr *url.Error
+			if !errors.As(transportErr, &requestErr) {
+				t.Fatalf("expected a transport error, got %v", transportErr)
+			}
+			for _, err := range []error{statusErr, transportErr} {
+				for _, sensitive := range []string{email, password, token, url.QueryEscape(email), url.QueryEscape(password), url.QueryEscape(token)} {
+					if strings.Contains(err.Error(), sensitive) {
+						t.Fatalf("login error included a credential: %v", err)
+					}
+				}
 			}
 		})
 	}

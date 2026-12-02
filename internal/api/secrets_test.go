@@ -68,19 +68,25 @@ func TestPlayerBundleObservation(t *testing.T) {
 
 func TestPlayerRateLimitStopsFallback(t *testing.T) {
 	for _, test := range []struct {
-		path     string
-		endpoint string
-		requests int32
+		path      string
+		endpoint  string
+		requests  int32
+		truncated bool
 	}{
-		{"/login", "player/login", 1},
-		{"/bundle.js", "player/bundle", 2},
+		{"/login", "player/login", 1, false},
+		{"/bundle.js", "player/bundle", 2, false},
+		{"/login", "player/login", 1, true},
+		{"/bundle.js", "player/bundle", 2, true},
 	} {
-		t.Run(test.endpoint, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/truncated=%t", test.endpoint, test.truncated), func(t *testing.T) {
 			var proxyRequests, directRequests atomic.Int32
 			proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				proxyRequests.Add(1)
 				switch request.URL.Path {
 				case test.path:
+					if test.truncated {
+						writer.Header().Set("Content-Length", "1000")
+					}
 					writer.Header().Set("Retry-After", "12")
 					writer.WriteHeader(http.StatusTooManyRequests)
 					fmt.Fprint(writer, `<script src="/bundle.js"></script>`)

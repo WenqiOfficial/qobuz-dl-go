@@ -145,6 +145,7 @@ func TestPrepareRateLimitedCredentialCheck(t *testing.T) {
 	tests := []struct {
 		name         string
 		retryAfter   string
+		incomplete   bool
 		limitedAgain bool
 		wantSleeps   []time.Duration
 		wantError    bool
@@ -154,6 +155,7 @@ func TestPrepareRateLimitedCredentialCheck(t *testing.T) {
 		{name: "zero", retryAfter: "0", wantSleeps: []time.Duration{0}},
 		{name: "at limit", retryAfter: "5", wantSleeps: []time.Duration{5 * time.Second}},
 		{name: "above limit", retryAfter: "6", wantError: true},
+		{name: "above limit with incomplete body", retryAfter: "6", incomplete: true, wantError: true},
 		{name: "limited twice", retryAfter: "2", limitedAgain: true, wantSleeps: []time.Duration{2 * time.Second}, wantError: true},
 	}
 	for _, test := range tests {
@@ -164,6 +166,9 @@ func TestPrepareRateLimitedCredentialCheck(t *testing.T) {
 					t.Errorf("unexpected request to %s", request.URL.Path)
 				}
 				if requests.Add(1) == 1 {
+					if test.incomplete {
+						writer.Header().Set("Content-Length", "100")
+					}
 					if test.retryAfter != "" {
 						writer.Header().Set("Retry-After", test.retryAfter)
 					}
@@ -460,6 +465,40 @@ func TestValidateUserTokenUsesIssuingAppIDAffinity(t *testing.T) {
 	}
 }
 
+func TestPreparePreservesTokenWhenIssuingAppIDIsRateLimited(t *testing.T) {
+	account := &config.Account{
+		AppID: "current-app", AppSecret: "current-secret", UserToken: "test-token",
+		TokenAppID: "issuing-app", TokenAppSecret: "issuing-secret",
+		Email: "listener@example.test", Password: "test-password",
+	}
+	var logins atomic.Int32
+	env := newTestEnv(t, func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/track/getFileUrl" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		logins.Add(1)
+		if request.URL.Path != "/user/login" || request.URL.Query().Get("user_auth_token") != "test-token" {
+			t.Errorf("unexpected authentication request to %s", request.URL.Path)
+		}
+		if request.Header.Get("X-App-Id") == "current-app" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(writer, `{"message":"Invalid app_id"}`)
+			return
+		}
+		writer.Header().Set("Retry-After", "30")
+		writer.WriteHeader(http.StatusTooManyRequests)
+	}, account, Options{Save: true})
+
+	_, _, err := env.Manager.Prepare()
+	if !errors.Is(err, api.ErrRateLimited) || !strings.Contains(err.Error(), "retry after 30s") {
+		t.Fatalf("error = %v", err)
+	}
+	if logins.Load() != 2 || env.Saves.Load() != 0 || account.UserToken != "test-token" || account.TokenAppID != "issuing-app" {
+		t.Fatalf("logins = %d, saves = %d, issuing App ID = %q", logins.Load(), env.Saves.Load(), account.TokenAppID)
+	}
+}
+
 func TestPrepareHonorsSaveFlag(t *testing.T) {
 	handler := func(writer http.ResponseWriter, request *http.Request) {
 		writer.WriteHeader(http.StatusUnauthorized)
@@ -501,11 +540,13 @@ func TestBundleFingerprintFollowsAccountSave(t *testing.T) {
 		diagnostics bool
 		save        bool
 		fetchErr    error
+		saveErr     error
 	}{
 		{name: "normal save", save: true},
 		{name: "nosave"},
 		{name: "read-only diagnostics", diagnostics: true, save: true},
 		{name: "failed preparation", save: true, fetchErr: errors.New("unrecognized player build")},
+		{name: "failed save", save: true, saveErr: errors.New("account write failed")},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -517,10 +558,10 @@ func TestBundleFingerprintFollowsAccountSave(t *testing.T) {
 				observeBundle(observed)
 				return "app-id", []api.SecretCandidate{{Value: "secret"}}, test.fetchErr
 			}
-			var savedDigest string
+			var attemptedDigest string
 			env.Manager.deps.SaveAccount = func(saved *config.Account) error {
-				savedDigest = saved.LastBundleSHA256
-				return nil
+				attemptedDigest = saved.LastBundleSHA256
+				return test.saveErr
 			}
 
 			prepare := env.Manager.Prepare
@@ -528,22 +569,30 @@ func TestBundleFingerprintFollowsAccountSave(t *testing.T) {
 				prepare = env.Manager.PrepareDiagnostics
 			}
 			_, _, err := prepare()
-			if !errors.Is(err, test.fetchErr) || env.Manager.ObservedBundleSHA256() != observed || env.Fetches.Load() != 1 {
+			wantErr := test.fetchErr
+			if test.saveErr != nil {
+				wantErr = test.saveErr
+			}
+			if !errors.Is(err, wantErr) || env.Manager.ObservedBundleSHA256() != observed || env.Fetches.Load() != 1 {
 				t.Fatalf("err = %v, observed = %q, fetches = %d", err, env.Manager.ObservedBundleSHA256(), env.Fetches.Load())
 			}
-			if test.diagnostics || test.fetchErr != nil {
-				if account.LastBundleSHA256 != cached || savedDigest != "" {
-					t.Fatal("diagnosis or failed preparation replaced the cached fingerprint")
+			wantAttempt, wantCached := "", cached
+			if test.save && !test.diagnostics && test.fetchErr == nil {
+				wantAttempt = observed
+				if test.saveErr == nil {
+					wantCached = observed
 				}
-				return
 			}
-			if account.LastBundleSHA256 != observed || (test.save && savedDigest != observed) || (!test.save && savedDigest != "") {
-				t.Fatalf("account fingerprint = %q, saved = %q", account.LastBundleSHA256, savedDigest)
+			if attemptedDigest != wantAttempt || account.LastBundleSHA256 != wantCached {
+				t.Fatalf("attempted/cache = %q/%q, want %q/%q", attemptedDigest, account.LastBundleSHA256, wantAttempt, wantCached)
+			}
+			if test.fetchErr != nil {
+				return
 			}
 			if _, _, err := env.Manager.PrepareDiagnostics(); err != nil {
 				t.Fatal(err)
 			}
-			if env.Manager.ObservedBundleSHA256() != "" || account.LastBundleSHA256 != observed || env.Fetches.Load() != 1 {
+			if env.Manager.ObservedBundleSHA256() != "" || account.LastBundleSHA256 != wantCached || env.Fetches.Load() != 1 {
 				t.Fatal("checking saved credentials should reuse the diagnostic fingerprint without fetching the player")
 			}
 		})

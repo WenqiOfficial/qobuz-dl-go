@@ -4,7 +4,9 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,5 +90,52 @@ func TestStatusErrorRoundsRetryHintUpToWholeSeconds(t *testing.T) {
 	err := &StatusError{Code: http.StatusTooManyRequests, RetryAfter: &wait}
 	if !strings.HasSuffix(err.Error(), "(retry after 2s)") {
 		t.Fatalf("error = %q", err.Error())
+	}
+}
+
+func TestIncompleteRateLimitResponseStopsRetries(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		endpoint string
+		call     func(*Client) error
+	}{
+		{"password login", "user/login", func(client *Client) error {
+			_, err := client.Login("listener@example.test", "test-password")
+			return err
+		}},
+		{"token login", "user/login", func(client *Client) error {
+			_, err := client.LoginWithToken("test-token")
+			return err
+		}},
+		{"quality fallback", "track/getFileUrl", func(client *Client) error {
+			_, _, err := client.GetTrackURLWithFallback("123", 27)
+			return err
+		}},
+		{"search", "album/search", func(client *Client) error {
+			_, err := client.SearchAlbums("test", 1)
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				requests.Add(1)
+				writer.Header().Set("Retry-After", "45")
+				writer.Header().Set("Content-Length", "100")
+				writer.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer server.Close()
+
+			client := newTestClient(server.URL)
+			client.UseProxy = true
+			client.currentBase = BaseURLProxy
+			client.SetDirectBaseURL(server.URL)
+			err := test.call(client)
+			var status *StatusError
+			if !errors.Is(err, ErrRateLimited) || !errors.As(err, &status) || status.Endpoint != test.endpoint ||
+				status.RetryAfter == nil || *status.RetryAfter != 45*time.Second || requests.Load() != 1 {
+				t.Fatalf("error = %v, requests = %d; want a single 429 with a 45s wait", err, requests.Load())
+			}
+		})
 	}
 }

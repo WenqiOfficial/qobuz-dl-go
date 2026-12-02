@@ -165,9 +165,14 @@ func (m *Manager) Prepare() (*api.Client, *config.Account, error) {
 	}
 	m.syncAccountCredentials()
 	if m.options.Save {
-		if err := m.deps.SaveAccount(m.account); err != nil {
+		account := *m.account
+		if m.observedBundleSHA256 != "" {
+			account.LastBundleSHA256 = m.observedBundleSHA256
+		}
+		if err := m.deps.SaveAccount(&account); err != nil {
 			return nil, nil, fmt.Errorf("save account credentials: %w", err)
 		}
+		m.account.LastBundleSHA256 = account.LastBundleSHA256
 	}
 	return m.client, m.account, nil
 }
@@ -209,9 +214,6 @@ func (m *Manager) syncAccountCredentials() {
 	m.account.AppID = m.client.AppID
 	m.account.AppSecret = m.client.AppSecret
 	m.account.PendingSecrets = nil
-	if m.observedBundleSHA256 != "" {
-		m.account.LastBundleSHA256 = m.observedBundleSHA256
-	}
 }
 
 func (m *Manager) validateOptions() error {
@@ -406,7 +408,7 @@ func (m *Manager) validateTokenWithAppAffinity(token string) (*api.LoginResponse
 	}
 	response, affinityErr := affinityClient.LoginWithToken(token)
 	if affinityErr != nil {
-		return nil, fmt.Errorf("token was rejected by App ID %s and its issuing App ID %s: %w", m.client.AppID, m.account.TokenAppID, affinityErr)
+		return nil, fmt.Errorf("validate token with its issuing App ID %s after App ID %s was rejected: %w", m.account.TokenAppID, m.client.AppID, affinityErr)
 	}
 	*m.client = *affinityClient
 	return response, nil

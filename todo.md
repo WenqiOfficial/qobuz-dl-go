@@ -1,12 +1,14 @@
-# Qobuz-DL Go 重构计划
+# Qobuz-DL Go 功能清单
 
-## 🏗️ Phase 1: 基础设施 (已完成)
+本页按功能记录实现进度。当前认证与交互分支的合并顺序、下一批工作和验收条件见[分支交付计划](task.md)。
+
+## 🏗️ 基础设施
 
 - [x] 项目初始化 (`go mod init`)
 - [x] 目录结构 (`cmd`, `internal/engine`, `internal/api`, `internal/server`)
 - [x] 依赖管理 (`cobra`, `echo`, `req/v3`, `mpb`, `go-flac`)
 
-## 🧠 Phase 2: 核心引擎 (已完成)
+## 🧠 核心引擎
 
 - [x] 认证: 登录及 `AppID/Secret` 自动获取
 - [x] API 客户端: 基于 `req/v3` 的客户端，支持 MD5 签名生成
@@ -18,7 +20,7 @@
 - [x] 配置管理: JSON 配置与账户持久化
 - [x] CDN 代理: 支持国内加速访问
 
-## 💻 Phase 3: CLI (已完成)
+## 💻 命令行
 
 - [x] 基于 `cobra` 的命令行界面
 - [x] 基于 `mpb` 的进度条
@@ -26,9 +28,9 @@
 - [x] 音质/输出/代理参数
 - [x] `--nocdn` 禁用 CDN 代理
 
-## 🌐 Phase 4: Web 界面 (待开发)
+## 🌐 Web 服务与界面
 
-- [ ] Web 服务器集成 (`echo`)
+- [x] Echo 服务入口和 `/stream/:trackID` 路由
 - [ ] 前端实现 (Vue3/React)
 - [ ] 搜索和下载队列 API
 
@@ -42,7 +44,7 @@
 - [x] 音质降级回退 (27→7→6→5)
 - [x] MIME 类型自动识别文件扩展名
 - [x] CJK 字符对齐显示
-- [ ] 完善单元测试
+- [ ] 修复具体缺陷时，为现有用例未覆盖的路径补充验证
 
 ---
 
@@ -106,13 +108,13 @@
 
 ---
 
-## 📊 与 Python 版本对比 - 未实现功能
+## 📊 与 Python 版本的功能对照
 
 ### 🔴 高优先级 (核心功能缺失)
 
 | 功能 | Python 实现 | Go 状态 | 说明 |
 |------|------------|---------|------|
-| 搜索功能 | `search_by_type()` | ❌ 未实现 | 支持搜索专辑/曲目/艺术家/播放列表 |
+| 搜索功能 | `search_by_type()` | ⚠️ 部分实现 | 已支持专辑、曲目和艺术家搜索，剩余播放列表搜索 |
 | 播放列表下载 | `get_plist_meta()` | ❌ 未实现 | 下载整个播放列表 |
 | 艺术家下载 | `get_artist_meta()` | ❌ 未实现 | 下载艺术家所有专辑 |
 | 厂牌下载 | `get_label_meta()` | ❌ 未实现 | 下载厂牌下所有专辑 |
@@ -122,7 +124,7 @@
 
 | 功能 | Python 实现 | Go 状态 | 说明 |
 |------|------------|---------|------|
-| 交互式选择 | `interactive()` | ❌ 未实现 | 使用 pick 库的交互式搜索选择 |
+| 交互式选择 | `interactive()` | ⚠️ 部分实现 | 搜索结果已支持数字选择，账户菜单和全屏键盘导航见分支计划 |
 | Lucky 模式 | `lucky_mode()` | ❌ 未实现 | 搜索并自动下载第一个结果 |
 | 下载数据库 | `db.py` | ❌ 未实现 | SQLite 数据库避免重复下载 |
 | 批量文本下载 | `download_from_txt_file()` | ❌ 未实现 | 从文本文件读取 URL 批量下载 |
@@ -141,26 +143,9 @@
 | 多碟专辑 | `Disc N` 子目录 | ⚠️ 部分 | 多碟专辑分目录 (已有 MediaNumber 字段) |
 | 配置显示 | `--show-config` | ❌ 未实现 | 显示当前配置 |
 
-### 📝 模型字段补充 (API)
+### 📝 API 模型
 
-以下字段在 Python 版中使用但 Go 版 `models.go` 尚未定义:
-
-```go
-// TrackMetadata 需要补充:
-Composer struct { Name string } `json:"composer"`
-Copyright string                 `json:"copyright"`
-Work      string                 `json:"work"`  // 古典音乐作品名
-ISRC      string                 `json:"isrc"`
-
-// AlbumMetadata 需要补充:
-Label       struct { Name string } `json:"label"`
-TracksCount int                    `json:"tracks_count"`
-GenresList  []string               `json:"genres_list"`
-Copyright   string                 `json:"copyright"`
-Streamable  bool                   `json:"streamable"`
-ReleaseType string                 `json:"release_type"` // album/single/ep
-Goodies     []Goodie               `json:"goodies"`      // PDF 书签等
-```
+曲目的作曲者、作品名、ISRC、版权，以及专辑的厂牌、曲目数、流派、版权、可播放状态和发行类型均已有字段。专辑附赠资料 `goodies` 仍待实现。[元数据模型](internal/api/models.go)
 
 ---
 
@@ -171,24 +156,24 @@ Goodies     []Goodie               `json:"goodies"`      // PDF 书签等
 - [x] 文件名包含非法字符 → 添加 `sanitizeFilename()` 函数
 - [x] MP3 标签写入 → 新增 ID3v2 支持
 - [x] 文件扩展名使用 MIME 类型判断 → 质量为 MP3 不再写成 .flac
+- [x] 专辑下载并发限制为 1–10 个工作线程
+- [x] Token 登录成功后保存会话及其签发绑定，`--nosave` 仅在当前进程使用凭证
 
 ### ⚠️ 待修复
 
-- [ ] **错误重试机制**: 网络请求失败时应支持重试
+- [ ] **错误重试** 下载文件已有一次重试，待区分临时故障、拒绝访问和主动取消
 - [ ] **下载断点续传**: 大文件下载中断后应能继续
 - [ ] **输入验证**: 对用户输入的 URL/ID 进行更严格验证
 - [ ] **日志系统**: 使用结构化日志替代 fmt.Printf
 - [ ] **Context 取消**: 确保所有长时间操作都响应 context 取消
-- [ ] **并发限制**: 专辑下载时限制并发数量避免 API 限流
-- [ ] **临时文件清理**: 下载失败时清理不完整的临时文件
+- [ ] **临时文件清理** 文件下载失败已有清理，加入断点续传时区分可恢复的部分文件和需要清理的文件
 - [ ] **权限检查**: 写入目录前检查写权限
-- [ ] **token登录**: Token未存储
 ---
 
-## 🎯 下一步开发计划
+## 🎯 长期功能的建议顺序
 
-1. **v0.2.0**: 实现搜索功能和交互式模式
-2. **v0.3.0**: 支持播放列表/艺术家/厂牌下载
-3. **v0.4.0**: 添加下载数据库和断点续传
-4. **v0.5.0**: 完善 Web 界面
-5. **v1.0.0**: 功能完整版，全面测试
+1. 扩展资源类型。先接入播放列表搜索和下载，再处理艺术家、厂牌和文本批量任务。
+2. 完善下载恢复。先统一任务标识、已完成文件和部分文件的判定，再接入下载记录与断点续传。
+3. 服务端访问策略确定后，再排搜索和下载队列 API 以及对应的 Web 页面。
+
+其余检索、过滤、命名和歌单导出需求见上方功能对照。版本号、标签和发布时间由维护者决定。

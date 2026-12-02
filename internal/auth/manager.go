@@ -349,22 +349,19 @@ func (m *Manager) ensureUserAuthentication() error {
 	}
 
 	if userToken != "" && !forcePasswordLogin {
-		m.print("Validating saved user token...")
+		m.print("Validating user token...")
+		usingSavedToken := userToken == m.account.UserToken
 		response, tokenErr := m.validateTokenWithAppAffinity(userToken)
 		if tokenErr == nil {
-			if m.options.Password != "" {
-				m.account.Password = m.options.Password
-			}
-			m.updateAccountFromLogin(response)
+			m.updateAccountFromToken(response, usingSavedToken)
 			m.state = StateTokenValid
 			return nil
 		}
-		if errors.Is(tokenErr, api.ErrTokenInvalid) {
-			m.print("Saved user token is invalid or expired. Signing in again...")
-			m.clearToken()
-		} else {
+		if !usingSavedToken || !errors.Is(tokenErr, api.ErrTokenInvalid) {
 			return fmt.Errorf("validate user token: %w", tokenErr)
 		}
+		m.print("Saved user token is invalid or expired. Signing in again...")
+		m.clearToken()
 	}
 
 	if m.client.UserToken == "" {
@@ -394,8 +391,9 @@ func (m *Manager) ensureUserAuthentication() error {
 func (m *Manager) validateTokenWithAppAffinity(token string) (*api.LoginResponse, error) {
 	response, err := m.client.LoginWithToken(token)
 	explicitAppID := strings.TrimSpace(m.options.AppID) != ""
+	boundToOtherToken := m.account.UserToken != "" && m.account.UserToken != token
 	if !errors.Is(err, api.ErrAppIDRejected) || explicitAppID ||
-		m.account.TokenAppID == "" || m.account.TokenAppID == m.client.AppID {
+		boundToOtherToken || m.account.TokenAppID == "" || m.account.TokenAppID == m.client.AppID {
 		return response, err
 	}
 	if m.account.TokenAppSecret == "" {
@@ -442,15 +440,16 @@ func (m *Manager) loginWithPassword(email, password string) (*api.LoginResponse,
 		return nil, fmt.Errorf("authentication required: provide --token or --email/--password")
 	}
 
-	m.account.Password = password
-	if strings.TrimSpace(m.options.Email) == "" {
-		m.account.Email = email
-	}
 	m.print("Logging in...")
 	response, err := m.client.Login(email, password)
 	if err != nil {
 		return nil, fmt.Errorf("login failed: %w", err)
 	}
+	if !strings.EqualFold(strings.TrimSpace(m.account.Email), email) {
+		m.account.UserID = 0
+	}
+	m.account.Email = email
+	m.account.Password = password
 	return response, nil
 }
 
@@ -492,15 +491,30 @@ func (m *Manager) readSecret(reader *bufio.Reader, prompt string) (string, error
 	return strings.TrimSpace(value), nil
 }
 
+func (m *Manager) updateAccountFromToken(response *api.LoginResponse, usingSavedToken bool) {
+	sameAccount := usingSavedToken
+	email := strings.TrimSpace(response.User.Email)
+	savedEmail := strings.TrimSpace(m.account.Email)
+	switch {
+	case response.User.ID > 0 && m.account.UserID > 0:
+		sameAccount = response.User.ID == m.account.UserID
+	case email != "" && savedEmail != "":
+		sameAccount = strings.EqualFold(email, savedEmail)
+	}
+	if !sameAccount {
+		m.account.Email = ""
+		m.account.Password = ""
+		m.account.UserID = 0
+	}
+	m.updateAccountFromLogin(response)
+}
+
 func (m *Manager) updateAccountFromLogin(response *api.LoginResponse) {
 	if response == nil || m.account == nil {
 		return
 	}
-	if strings.TrimSpace(m.options.Email) != "" {
-		m.account.Email = strings.TrimSpace(m.options.Email)
-	}
-	if response.User.Email != "" {
-		m.account.Email = response.User.Email
+	if email := strings.TrimSpace(response.User.Email); email != "" {
+		m.account.Email = email
 	}
 	if m.options.Password != "" {
 		m.account.Password = m.options.Password
@@ -513,7 +527,9 @@ func (m *Manager) updateAccountFromLogin(response *api.LoginResponse) {
 		m.account.TokenAppID = m.client.AppID
 		m.account.TokenAppSecret = m.client.AppSecret
 	}
-	m.account.UserID = response.User.ID
+	if response.User.ID > 0 {
+		m.account.UserID = response.User.ID
+	}
 }
 
 func (m *Manager) clearToken() {

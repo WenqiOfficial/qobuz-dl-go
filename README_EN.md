@@ -24,11 +24,7 @@ This project supports CLI (Command Line Interface) mode and has Web service mode
     *   FLAC: Vorbis Comments tags
     *   MP3: ID3v2 tags
 *   **🎨 Cover Art**: Downloads and embeds high-quality album artwork.
-*   **🔐 Smart Credential Management**:
-    *   Interactive login support.
-    *   Command-line credential passing.
-    *   Local credential caching (`account.json`).
-    *   `--nosave` option for privacy.
+*   **🔐 Account management** includes interactive, password, and token sign-in with `login`. Use `status` to inspect the saved session and `logout` to sign out locally.
 *   **🌐 Network Support**: Full HTTP / HTTPS / SOCKS5 proxy support.
 *   **🚀 CDN Acceleration**: Built-in CDN proxy for optimized access in China (can be disabled with `--nocdn` or `--noproxy`).
 *   **🩺 Authentication Diagnostics**: `auth doctor` checks App ID, Secret, and token without printing sensitive values.
@@ -49,7 +45,7 @@ This project supports CLI (Command Line Interface) mode and has Web service mode
 2.  Install dependencies and build:
     ```bash
     go mod tidy
-    go build -o qobuz-dl ./cmd/qobuz-dl
+    go build -o qobuz-dl-go ./cmd/qobuz-dl
     ```
 
 ## 📖 Usage Guide
@@ -59,14 +55,21 @@ For detailed usage instructions, please refer to the **[Usage Documentation](doc
 Quick Start:
 
 ```bash
+# Sign in and check the local session
+./qobuz-dl-go login
+./qobuz-dl-go status
+
 # Download an album
 ./qobuz-dl-go dl https://play.qobuz.com/album/xxx
 
 # Search and download
 ./qobuz-dl-go search "Mili"
 
-# Diagnose authentication
+# Check authentication online
 ./qobuz-dl-go auth doctor
+
+# Sign out on this device
+./qobuz-dl-go logout
 
 # View help
 ./qobuz-dl-go --help
@@ -76,7 +79,7 @@ Quick Start:
 
 The program generates the following files in the same directory:
 
-*   `account.json`: Stores locally obfuscated user credentials (Token, UserID, etc.).
+*   `account.json` stores account details and locally obfuscates passwords, tokens, and app secrets. `login --nosave` keeps credentials for the current process only.
 *   `config.json`: (Planned) For storing default download path, quality preferences, and other global settings.
 
 ## ⚠️ Disclaimer

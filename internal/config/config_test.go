@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -71,6 +73,52 @@ func TestAccountRejectsMalformedObfuscation(t *testing.T) {
 		if _, err := unmarshalAccount(data); err == nil {
 			t.Fatalf("expected malformed %s to fail", field)
 		}
+	}
+}
+
+func TestAccountRejectsNull(t *testing.T) {
+	if _, err := unmarshalAccount([]byte("null")); err == nil {
+		t.Fatal("a null account must report a read error")
+	}
+}
+
+func TestSaveAccountReplacesLegacyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "account.json")
+	if err := os.WriteFile(path, []byte(`{"password":"old-password","app_id":"saved-app"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAccount(path, &Account{AppID: "saved-app", AppSecret: "app-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := unmarshalAccount(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if account.Password != "" || account.AppID != "saved-app" || account.AppSecret != "app-secret" ||
+		strings.Contains(string(data), "app-secret") {
+		t.Fatal("account replacement did not persist the expected credentials")
+	}
+}
+
+func TestSaveAccountCleansUpAfterRenameFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "account.json")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAccount(path, &Account{UserToken: "test-token"}); err == nil {
+		t.Fatal("expected replacing a directory to fail")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "account.json" || !entries[0].IsDir() {
+		t.Fatal("failed save changed the destination or left a temporary credential file")
 	}
 }
 

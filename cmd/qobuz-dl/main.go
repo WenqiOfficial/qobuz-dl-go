@@ -50,6 +50,10 @@ func executeCLI(root *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	switch executed.Name() {
+	case "login", "logout", "status":
+		return nil
+	}
 	if jsonOutput, _ := executed.Flags().GetBool("json"); !jsonOutput {
 		showVersionInfo(executed.OutOrStdout())
 	}
@@ -260,6 +264,7 @@ Generated files:
 	rootCmd.AddCommand(updateCmd)
 	rootCmd.AddCommand(completionCmd)
 	rootCmd.AddCommand(newAuthCommand())
+	addAccountCommands(rootCmd)
 
 	// Global Flags
 	rootCmd.PersistentFlags().StringVar(&flagAppID, "app-id", "", "Qobuz App ID")

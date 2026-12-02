@@ -82,12 +82,10 @@ func LoadConfig() (*Config, error) {
 // LoadAccount loads saved account credentials from disk.
 // Returns an empty Account if the file doesn't exist.
 func LoadAccount() (*Account, error) {
-	path := GetAccountPath()
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	data, err := os.ReadFile(GetAccountPath())
+	if os.IsNotExist(err) {
 		return &Account{}, nil
 	}
-
-	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -96,11 +94,27 @@ func LoadAccount() (*Account, error) {
 
 // SaveAccount persists account credentials to disk with restricted permissions (0600).
 func SaveAccount(acc *Account) error {
+	return saveAccount(GetAccountPath(), acc)
+}
+
+func saveAccount(path string, acc *Account) error {
 	data, err := marshalAccount(acc)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(GetAccountPath(), data, 0600)
+	file, err := os.CreateTemp(filepath.Dir(path), ".account-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
 
 func marshalAccount(acc *Account) ([]byte, error) {
@@ -116,9 +130,12 @@ func marshalAccount(acc *Account) ([]byte, error) {
 }
 
 func unmarshalAccount(data []byte) (*Account, error) {
-	var acc Account
+	var acc *Account
 	if err := json.Unmarshal(data, &acc); err != nil {
 		return nil, err
+	}
+	if acc == nil {
+		return nil, fmt.Errorf("expected an account JSON object")
 	}
 	var err error
 	if acc.Password, err = deobfuscateCredential(acc.Password); err != nil {
@@ -133,7 +150,7 @@ func unmarshalAccount(data []byte) (*Account, error) {
 	if acc.TokenAppSecret, err = deobfuscateCredential(acc.TokenAppSecret); err != nil {
 		return nil, fmt.Errorf("decode token app secret: %w", err)
 	}
-	return &acc, nil
+	return acc, nil
 }
 
 func obfuscateCredential(value string) string {

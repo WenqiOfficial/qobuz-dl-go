@@ -168,13 +168,8 @@ func (c *Client) loginAtBase(params map[string]string, baseURL string) (*LoginRe
 	}
 
 	resp, err := request.Get(endpoint)
-
-	if err != nil {
+	if err := checkResponse(resp, err, "user/login"); err != nil {
 		return nil, err
-	}
-
-	if resp.IsErrorState() {
-		return nil, responseError(resp, "user/login")
 	}
 
 	var result LoginResponse
@@ -282,12 +277,8 @@ func (c *Client) GetTrackURL(trackID string, formatID int) (*TrackURLResponse, e
 		SetSuccessResult(&result).
 		Get("track/getFileUrl")
 
-	if err != nil {
+	if err := checkResponse(resp, err, "track/getFileUrl"); err != nil {
 		return nil, err
-	}
-
-	if resp.IsErrorState() {
-		return nil, responseError(resp, "track/getFileUrl")
 	}
 
 	return &result, nil
@@ -350,12 +341,8 @@ func (c *Client) GetTrack(trackID string) (*TrackMetadata, error) {
 		SetSuccessResult(&result).
 		Get("track/get")
 
-	if err != nil {
+	if err := checkResponse(resp, err, "track/get"); err != nil {
 		return nil, err
-	}
-
-	if resp.IsErrorState() {
-		return nil, responseError(resp, "track/get")
 	}
 
 	return &result, nil
@@ -369,12 +356,8 @@ func (c *Client) GetAlbum(albumID string) (*AlbumMetadata, error) {
 		SetSuccessResult(&result).
 		Get("album/get")
 
-	if err != nil {
+	if err := checkResponse(resp, err, "album/get"); err != nil {
 		return nil, err
-	}
-
-	if resp.IsErrorState() {
-		return nil, responseError(resp, "album/get")
 	}
 
 	return &result, nil
@@ -391,11 +374,8 @@ func (c *Client) SearchAlbums(query string, limit int) (*SearchAlbumsResponse, e
 		SetSuccessResult(&result).
 		Get("album/search")
 
-	if err != nil {
+	if err := checkResponse(resp, err, "album/search"); err != nil {
 		return nil, err
-	}
-	if resp.IsErrorState() {
-		return nil, responseError(resp, "album/search")
 	}
 	return &result, nil
 }
@@ -411,11 +391,8 @@ func (c *Client) SearchTracks(query string, limit int) (*SearchTracksResponse, e
 		SetSuccessResult(&result).
 		Get("track/search")
 
-	if err != nil {
+	if err := checkResponse(resp, err, "track/search"); err != nil {
 		return nil, err
-	}
-	if resp.IsErrorState() {
-		return nil, responseError(resp, "track/search")
 	}
 	return &result, nil
 }
@@ -431,11 +408,8 @@ func (c *Client) SearchArtists(query string, limit int) (*SearchArtistsResponse,
 		SetSuccessResult(&result).
 		Get("artist/search")
 
-	if err != nil {
+	if err := checkResponse(resp, err, "artist/search"); err != nil {
 		return nil, err
-	}
-	if resp.IsErrorState() {
-		return nil, responseError(resp, "artist/search")
 	}
 	return &result, nil
 }
@@ -453,11 +427,8 @@ func (c *Client) GetArtistAlbums(artistID string, limit, offset int) (*ArtistAlb
 		SetSuccessResult(&result).
 		Get("artist/get")
 
-	if err != nil {
+	if err := checkResponse(resp, err, "artist/get"); err != nil {
 		return nil, err
-	}
-	if resp.IsErrorState() {
-		return nil, responseError(resp, "artist/get")
 	}
 	return &result, nil
 }

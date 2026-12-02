@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -38,7 +39,24 @@ var (
 func main() {
 	// Clean up leftover backup from previous update
 	cleanupOldBinary()
+	if err := executeCLI(newRootCommand()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
 
+func executeCLI(root *cobra.Command) error {
+	executed, err := root.ExecuteC()
+	if err != nil {
+		return err
+	}
+	if jsonOutput, _ := executed.Flags().GetBool("json"); !jsonOutput {
+		showVersionInfo(executed.OutOrStdout())
+	}
+	return nil
+}
+
+func newRootCommand() *cobra.Command {
 	var rootCmd = &cobra.Command{
 		Use:     "qobuz-dl-go",
 		Short:   "A high performance Qobuz music downloader",
@@ -254,13 +272,7 @@ Generated files:
 	rootCmd.PersistentFlags().BoolVar(&flagNoCDN, "nocdn", false, "Disable CDN proxy, connect to Qobuz directly")
 	rootCmd.PersistentFlags().BoolVar(&flagNoCDN, "noproxy", false, "Disable the built-in reverse proxy (alias for --nocdn)")
 
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-
-	// Show version info after command execution
-	showVersionInfo()
+	return rootCmd
 }
 
 // searchCmd creates the search command with download integration.
@@ -653,13 +665,13 @@ func runArtistSearch(client *api.Client, eng *engine.Engine, query string) {
 }
 
 // showVersionInfo displays version information and checks for updates
-func showVersionInfo() {
+func showVersionInfo(output io.Writer) {
 	// Always show current version
-	fmt.Printf("\nQobuz DL Go v%s\n", version.Version)
+	fmt.Fprintf(output, "\nQobuz DL Go v%s\n", version.Version)
 
 	// Skip update check for dev builds
 	if version.Version == "dev" || strings.HasPrefix(version.Version, "dev-") {
-		fmt.Println("Skip check for dev version.")
+		fmt.Fprintln(output, "Skip check for dev version.")
 		return
 	}
 
@@ -671,8 +683,8 @@ func showVersionInfo() {
 	}
 
 	if result.HasUpdate {
-		fmt.Printf("\nUpdate v%s available! Update with:\n", result.LatestVersion)
-		fmt.Println("    qobuz-dl-go update")
+		fmt.Fprintf(output, "\nUpdate v%s available! Update with:\n", result.LatestVersion)
+		fmt.Fprintln(output, "    qobuz-dl-go update")
 	}
 }
 

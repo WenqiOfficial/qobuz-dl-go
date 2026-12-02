@@ -1,14 +1,121 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/imroc/req/v3"
 )
+
+func TestPlayerBundleObservation(t *testing.T) {
+	const script = "/* public player */\nconsole.log('hello');\n"
+	for _, test := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		wantDigest  bool
+	}{
+		{"unrecognized JS layout", 200, "text/javascript; charset=utf-8", script, true},
+		{"HTML", 200, "text/html", "Service unavailable", false},
+		{"HTML with script MIME type", 200, "application/javascript", "\uFEFF  <!DOCTYPE html>", false},
+		{"empty", 200, "application/javascript", " \r\n", false},
+		{"proxy error text", 200, "text/plain", "Service unavailable", false},
+		{"partial response", 206, "text/javascript", script, false},
+		{"server error", 503, "text/javascript", script, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				requests.Add(1)
+				switch request.URL.Path {
+				case "/login":
+					fmt.Fprint(writer, `<script src="/bundle.js"></script>`)
+				case "/bundle.js":
+					writer.Header().Set("Content-Type", test.contentType)
+					writer.WriteHeader(test.status)
+					fmt.Fprint(writer, test.body)
+				default:
+					http.NotFound(writer, request)
+				}
+			}))
+			defer server.Close()
+
+			var digests []string
+			_, _, _, err := fetchSecretCandidatesFromHost(req.NewClient(), server.URL, func(digest string) {
+				digests = append(digests, digest)
+			})
+			if err == nil || requests.Load() != 2 {
+				t.Fatalf("error = %v, requests = %d, want an unrecognized layout after two requests", err, requests.Load())
+			}
+			if test.wantDigest {
+				if len(digests) != 1 || digests[0] != fmt.Sprintf("%x", sha256.Sum256([]byte(test.body))) {
+					t.Fatalf("bundle digests = %v", digests)
+				}
+			} else if len(digests) != 0 {
+				t.Fatalf("unexpected bundle digests %v", digests)
+			}
+		})
+	}
+}
+
+func TestPlayerRateLimitStopsFallback(t *testing.T) {
+	for _, test := range []struct {
+		path      string
+		endpoint  string
+		requests  int32
+		truncated bool
+	}{
+		{"/login", "player/login", 1, false},
+		{"/bundle.js", "player/bundle", 2, false},
+		{"/login", "player/login", 1, true},
+		{"/bundle.js", "player/bundle", 2, true},
+	} {
+		t.Run(fmt.Sprintf("%s/truncated=%t", test.endpoint, test.truncated), func(t *testing.T) {
+			var proxyRequests, directRequests atomic.Int32
+			proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				proxyRequests.Add(1)
+				switch request.URL.Path {
+				case test.path:
+					if test.truncated {
+						writer.Header().Set("Content-Length", "1000")
+					}
+					writer.Header().Set("Retry-After", "12")
+					writer.WriteHeader(http.StatusTooManyRequests)
+					fmt.Fprint(writer, `<script src="/bundle.js"></script>`)
+				case "/login":
+					fmt.Fprint(writer, `<script src="/bundle.js"></script>`)
+				default:
+					http.NotFound(writer, request)
+				}
+			}))
+			defer proxy.Close()
+			direct := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				directRequests.Add(1)
+				http.NotFound(writer, request)
+			}))
+			defer direct.Close()
+
+			_, _, _, err := fetchPlayerCredentialsFromHosts(req.NewClient(), proxy.URL, direct.URL, func(string) {
+				t.Error("unexpected bundle digest for a rate-limited response")
+			})
+			var status *StatusError
+			if !errors.Is(err, ErrRateLimited) || !errors.As(err, &status) || status.Endpoint != test.endpoint || status.RetryAfter == nil || *status.RetryAfter != 12*time.Second {
+				t.Fatalf("rate limit error = %+v", err)
+			}
+			if proxyRequests.Load() != test.requests || directRequests.Load() != 0 {
+				t.Fatalf("proxy/direct requests = %d/%d, want %d/0", proxyRequests.Load(), directRequests.Load(), test.requests)
+			}
+		})
+	}
+}
 
 func TestExtractAppID(t *testing.T) {
 	tests := []struct {
@@ -64,9 +171,15 @@ func TestFetchSecretCandidatesOrdersAndDeduplicates(t *testing.T) {
 	}))
 	defer server.Close()
 
-	appID, candidates, privateKey, err := fetchSecretCandidatesFromHost(req.NewClient(), server.URL)
+	var fingerprint string
+	appID, candidates, privateKey, err := fetchSecretCandidatesFromHost(req.NewClient(), server.URL, func(digest string) {
+		fingerprint = digest
+	})
 	if err != nil {
 		t.Fatalf("fetchSecretCandidatesFromHost() error = %v", err)
+	}
+	if fingerprint != fmt.Sprintf("%x", sha256.Sum256([]byte(bundle))) {
+		t.Fatalf("bundle fingerprint = %q", fingerprint)
 	}
 	if appID != "123456789" {
 		t.Fatalf("appID = %q", appID)
@@ -117,7 +230,7 @@ func TestFetchSecretCandidatesSkipsInvalidAndDuplicateSecrets(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, candidates, _, err := fetchSecretCandidatesFromHost(req.NewClient(), server.URL)
+	_, candidates, _, err := fetchSecretCandidatesFromHost(req.NewClient(), server.URL, nil)
 	if err != nil {
 		t.Fatalf("fetchSecretCandidatesFromHost() error = %v", err)
 	}

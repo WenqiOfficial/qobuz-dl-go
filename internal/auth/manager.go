@@ -16,7 +16,10 @@ import (
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/config"
 )
 
-const secretValidationRetryDelay = 500 * time.Millisecond
+const (
+	secretValidationRetryDelay    = 500 * time.Millisecond
+	maxSecretValidationRetryDelay = 5 * time.Second
+)
 
 // State describes the furthest authentication stage reached by a Manager.
 type State string
@@ -52,18 +55,19 @@ type Options struct {
 type Dependencies struct {
 	LoadAccount           func() (*config.Account, error)
 	SaveAccount           func(*config.Account) error
-	FetchSecretCandidates func(string, bool) (string, []api.SecretCandidate, error)
+	FetchSecretCandidates func(proxyURL string, useProxySite bool, observeBundle func(string)) (string, []api.SecretCandidate, error)
 	NewClient             func(appID, appSecret string) (*api.Client, error)
 	Sleep                 func(time.Duration)
 }
 
 // Manager performs credential preparation and user authentication.
 type Manager struct {
-	options Options
-	deps    Dependencies
-	account *config.Account
-	client  *api.Client
-	state   State
+	options              Options
+	deps                 Dependencies
+	account              *config.Account
+	client               *api.Client
+	state                State
+	observedBundleSHA256 string
 }
 
 // NewManager creates a Manager using production dependencies.
@@ -104,11 +108,9 @@ func NewManagerWithDependencies(options Options, deps Dependencies) *Manager {
 
 func defaultDependencies(options Options) Dependencies {
 	return Dependencies{
-		LoadAccount: config.LoadAccount,
-		SaveAccount: config.SaveAccount,
-		FetchSecretCandidates: func(proxyURL string, useProxySite bool) (string, []api.SecretCandidate, error) {
-			return api.FetchSecretCandidates(proxyURL, useProxySite)
-		},
+		LoadAccount:           config.LoadAccount,
+		SaveAccount:           config.SaveAccount,
+		FetchSecretCandidates: api.FetchSecretCandidates,
 		NewClient: func(appID, appSecret string) (*api.Client, error) {
 			client := api.NewClient(appID, appSecret)
 			client.SetUseProxy(!options.DisableProxySite)
@@ -131,6 +133,10 @@ func (m *Manager) State() State {
 // Account returns the current account after a preparation step.
 func (m *Manager) Account() *config.Account {
 	return m.account
+}
+
+func (m *Manager) ObservedBundleSHA256() string {
+	return m.observedBundleSHA256
 }
 
 // Client returns the current API client after a preparation step.
@@ -159,9 +165,14 @@ func (m *Manager) Prepare() (*api.Client, *config.Account, error) {
 	}
 	m.syncAccountCredentials()
 	if m.options.Save {
-		if err := m.deps.SaveAccount(m.account); err != nil {
+		account := *m.account
+		if m.observedBundleSHA256 != "" {
+			account.LastBundleSHA256 = m.observedBundleSHA256
+		}
+		if err := m.deps.SaveAccount(&account); err != nil {
 			return nil, nil, fmt.Errorf("save account credentials: %w", err)
 		}
+		m.account.LastBundleSHA256 = account.LastBundleSHA256
 	}
 	return m.client, m.account, nil
 }
@@ -229,6 +240,7 @@ func (m *Manager) loadAccount() error {
 }
 
 func (m *Manager) prepareAppCredentials() (*api.Client, error) {
+	m.observedBundleSHA256 = ""
 	appID := strings.TrimSpace(m.options.AppID)
 	appSecret := strings.TrimSpace(m.options.AppSecret)
 	pinnedAppID := appID
@@ -262,6 +274,9 @@ func (m *Manager) prepareAppCredentials() (*api.Client, error) {
 		if errors.Is(validationErr, api.ErrAppIDRejected) {
 			return nil, fmt.Errorf("saved App ID was rejected by Qobuz; provide a matching --app-id/--app-secret pair or remove the saved App ID: %w", validationErr)
 		}
+		if errors.Is(validationErr, api.ErrRateLimited) {
+			return nil, fmt.Errorf("app credential check was rate limited: %w", validationErr)
+		}
 		return nil, fmt.Errorf("could not validate app secret after retry: %w", validationErr)
 	}
 	if explicitSecret {
@@ -272,7 +287,9 @@ func (m *Manager) prepareAppCredentials() (*api.Client, error) {
 
 func (m *Manager) refreshAppCredentials(pinnedAppID string) (*api.Client, error) {
 	m.print("App credentials are missing or invalid. Fetching fresh credentials...")
-	fetchedID, candidates, fetchErr := m.deps.FetchSecretCandidates(m.options.ProxyURL, !m.options.DisableProxySite)
+	fetchedID, candidates, fetchErr := m.deps.FetchSecretCandidates(m.options.ProxyURL, !m.options.DisableProxySite, func(digest string) {
+		m.observedBundleSHA256 = digest
+	})
 	if fetchErr != nil {
 		return nil, fmt.Errorf("fetch app credentials: %w", fetchErr)
 	}
@@ -308,7 +325,15 @@ func (m *Manager) validateSecretWithRetry(client *api.Client) (api.SecretStatus,
 	if status != api.SecretStatusUnknown {
 		return status, err
 	}
-	m.deps.Sleep(secretValidationRetryDelay)
+	delay := secretValidationRetryDelay
+	var statusErr *api.StatusError
+	if errors.As(err, &statusErr) && statusErr.RetryAfter != nil {
+		delay = *statusErr.RetryAfter
+		if delay > maxSecretValidationRetryDelay {
+			return status, err
+		}
+	}
+	m.deps.Sleep(delay)
 	return client.ValidateSecretDetailed()
 }
 
@@ -383,7 +408,7 @@ func (m *Manager) validateTokenWithAppAffinity(token string) (*api.LoginResponse
 	}
 	response, affinityErr := affinityClient.LoginWithToken(token)
 	if affinityErr != nil {
-		return nil, fmt.Errorf("token was rejected by App ID %s and its issuing App ID %s: %w", m.client.AppID, m.account.TokenAppID, affinityErr)
+		return nil, fmt.Errorf("validate token with its issuing App ID %s after App ID %s was rejected: %w", m.account.TokenAppID, m.client.AppID, affinityErr)
 	}
 	*m.client = *affinityClient
 	return response, nil

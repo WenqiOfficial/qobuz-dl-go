@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/imroc/req/v3"
 )
@@ -38,16 +42,28 @@ const (
 )
 
 type StatusError struct {
-	Code     int
-	Message  string
-	Endpoint string
-	Kind     ErrorKind
+	Code       int
+	Message    string
+	Endpoint   string
+	Kind       ErrorKind
+	RetryAfter *time.Duration
 }
 
 func (e *StatusError) Error() string {
 	message := e.Message
 	if message == "" {
 		message = http.StatusText(e.Code)
+	}
+	if e.Code == http.StatusTooManyRequests && e.RetryAfter != nil {
+		if *e.RetryAfter == math.MaxInt64 {
+			message += " (server retry delay exceeds the supported range)"
+		} else {
+			seconds := int64(*e.RetryAfter / time.Second)
+			if *e.RetryAfter%time.Second != 0 {
+				seconds++
+			}
+			message += fmt.Sprintf(" (retry after %ds)", seconds)
+		}
 	}
 	if e.Endpoint == "" {
 		return fmt.Sprintf("qobuz api returned %d: %s", e.Code, message)
@@ -80,14 +96,63 @@ func (e *StatusError) Unwrap() error {
 	}
 }
 
+func checkResponse(resp *req.Response, err error, endpoint string) error {
+	if resp != nil && resp.IsErrorState() {
+		return responseError(resp, endpoint)
+	}
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		return &url.Error{Op: requestErr.Op, URL: endpoint, Err: requestErr.Err}
+	}
+	return err
+}
+
 func responseError(resp *req.Response, endpoint string) error {
 	message := responseMessage(resp)
-	return &StatusError{
+	statusErr := &StatusError{
 		Code:     resp.StatusCode,
 		Message:  message,
 		Endpoint: endpoint,
 		Kind:     classifyStatus(resp.StatusCode, message, endpoint),
 	}
+	if endpoint == "user/login" && resp.Request != nil {
+		decoded, _ := url.QueryUnescape(message)
+		for _, key := range []string{"email", "password", "user_auth_token"} {
+			value := resp.Request.QueryParams.Get(key)
+			if value != "" && (strings.Contains(message, value) ||
+				strings.Contains(decoded, value) || strings.Contains(message, url.QueryEscape(value))) {
+				statusErr.Message = http.StatusText(resp.StatusCode)
+				break
+			}
+		}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		if values := resp.Header.Values("Retry-After"); len(values) == 1 {
+			statusErr.RetryAfter = parseRetryAfter(values[0], time.Now())
+		}
+	}
+	return statusErr
+}
+
+func parseRetryAfter(value string, now time.Time) *time.Duration {
+	value = strings.Trim(value, " \t")
+	if value == "" {
+		return nil
+	}
+	if strings.TrimLeft(value, "0123456789") == "" {
+		seconds, err := strconv.ParseUint(value, 10, 64)
+		delay := time.Duration(math.MaxInt64)
+		if err == nil && seconds <= math.MaxInt64/uint64(time.Second) {
+			delay = time.Duration(seconds) * time.Second
+		}
+		return &delay
+	}
+	deadline, err := http.ParseTime(value)
+	if err != nil {
+		return nil
+	}
+	delay := max(0, deadline.Sub(now))
+	return &delay
 }
 
 func responseMessage(resp *req.Response) string {

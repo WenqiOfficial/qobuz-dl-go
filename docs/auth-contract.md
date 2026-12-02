@@ -54,7 +54,7 @@ test track.
 | 401 with an App ID rejection message | Inconclusive App ID failure | Report the mismatch; do not rotate the secret. |
 | 403 | Valid secret, account/region/entitlement restriction | Continue to token validation; do not refresh the secret. |
 | 404 | Inconclusive | Retry validation once; never rotate credentials for a missing test track. |
-| 429 | Inconclusive | Retry once after a short delay; do not rotate credentials. |
+| 429 | Rate limited | During the initial credential check, retry once if the server asks for at most 5 seconds. Report longer waits immediately. |
 | 5xx or transport failure | Inconclusive | Retry once; report the connection/API problem if it persists. |
 | Other 400 | Inconclusive | Do not assume the signature is invalid. |
 
@@ -71,11 +71,32 @@ ID. A successful response must be JSON with a non-empty `user_auth_token`.
 | 401 password login | Bad credentials | Report incorrect email/password; do not retry through another host. |
 | 400/401 App ID rejection | App ID mismatch | Retry once with the saved issuing App ID when available. |
 | 403 | Forbidden | Report the account/region restriction; do not refresh credentials. |
-| 429 | Rate limited | Do not retry the password through another host. |
+| 429 | Rate limited | Return the error with the server's wait time, if available. Each password or token login makes a single attempt on this response. |
 | 5xx or transport failure | Temporary failure | A proxy login may retry once against the direct API. |
 
 Only transport and 5xx login failures use request-scoped direct fallback. This
 fallback must not permanently change the client's configured API base URL.
+
+## Rate limits and diagnostics
+
+On HTTP 429, the client accepts `Retry-After` as a number of seconds or an HTTP
+date. A past date allows an immediate retry. The initial credential check uses
+its existing 500 ms delay if the header is missing or malformed. A second 429
+ends the check with the new wait time. A 429 from the player page or script
+also ends that request chain. The CLI and `auth doctor --json` include the wait
+in the error detail. Once the client receives a 429, the status and wait time
+still apply if the connection closes before the response body is complete.
+In JSON mode, stdout contains a single diagnostics array on success or failure.
+The CLI skips its usual version and update footer in this mode.
+
+When authentication already fetches the public player script, the client hashes
+its contents with SHA-256. A successful setup that saves the account also saves
+this digest in the optional `last_bundle_sha256` field. `auth doctor` reports
+whether it observed the fingerprint during this run or read it from the saved
+account. The digest covers the bytes served on the route used for that request.
+A run with `--nosave` or a failed account save keeps the new observation
+separate from the last saved fingerprint in memory. The usual online check
+determines credential validity.
 
 ## Failure behavior
 

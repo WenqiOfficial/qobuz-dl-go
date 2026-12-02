@@ -113,6 +113,10 @@ Diagnose authentication state:
 
 `auth doctor` is read-only: it does not submit a password or rewrite
 `account.json`.
+When available, the `bundle` diagnostic shows the SHA-256 of the player script
+and whether it was observed this run or loaded from the saved account.
+With `--json`, stdout contains a single JSON array on both success and failure.
+On HTTP 429, the error detail includes the wait time supplied by the server.
 
 ## 9. Auto Update
 

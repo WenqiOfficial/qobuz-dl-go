@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,7 +54,17 @@ func runAuthDoctor(output io.Writer, jsonOutput bool) error {
 	}
 	add("account", "ok", fmt.Sprintf("Loaded %s", config.GetAccountPath()), "")
 
+	cached := normalizedBundleSHA256(manager.Account().LastBundleSHA256)
 	client, acc, err := manager.PrepareDiagnostics()
+	if observed := normalizedBundleSHA256(manager.ObservedBundleSHA256()); observed != "" {
+		detail := "SHA-256 " + observed
+		if cached != "" && observed != cached {
+			detail += " (changed since last save)"
+		}
+		add("bundle", "observed", detail, "")
+	} else if cached != "" {
+		add("bundle", "cached", "SHA-256 "+cached, "")
+	}
 	if err != nil {
 		status, suggestion := diagnoseAuthError(err)
 		add("authentication", status, err.Error(), suggestion)
@@ -84,6 +96,16 @@ func runAuthDoctor(output io.Writer, jsonOutput bool) error {
 	}
 	add("token", "ok", fmt.Sprintf("Token accepted for App ID %s.", client.AppID), "")
 	return writeAuthDiagnostics(output, jsonOutput, reports, nil)
+}
+
+func normalizedBundleSHA256(value string) string {
+	if len(value) != sha256.Size*2 {
+		return ""
+	}
+	if _, err := hex.DecodeString(value); err != nil {
+		return ""
+	}
+	return strings.ToLower(value)
 }
 
 func diagnoseAuthError(err error) (string, string) {

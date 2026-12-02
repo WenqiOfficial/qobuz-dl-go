@@ -74,6 +74,26 @@ func TestAccountRejectsMalformedObfuscation(t *testing.T) {
 	}
 }
 
+func TestAccountRetainsOptionalBundleFingerprint(t *testing.T) {
+	legacy, err := unmarshalAccount([]byte(`{"user_id":42}`))
+	if err != nil || legacy.LastBundleSHA256 != "" {
+		t.Fatalf("legacy account = %+v, error = %v", legacy, err)
+	}
+	data, err := marshalAccount(legacy)
+	if err != nil || strings.Contains(string(data), `"last_bundle_sha256"`) {
+		t.Fatalf("saved legacy account = %s, error = %v", data, err)
+	}
+	legacy.LastBundleSHA256 = strings.Repeat("cd", 32)
+	data, err = marshalAccount(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := unmarshalAccount(data)
+	if err != nil || loaded.LastBundleSHA256 != legacy.LastBundleSHA256 {
+		t.Fatalf("bundle fingerprint did not round trip: account = %+v, error = %v", loaded, err)
+	}
+}
+
 func TestAccountEmptyCredentialsRemainEmpty(t *testing.T) {
 	data, err := marshalAccount(&Account{})
 	if err != nil {

@@ -23,7 +23,7 @@ credentials without logging in or writing `account.json`.
 | `secret_valid` | Secret validation classified the pair as valid. |
 | `token_valid` | An existing token passed `user/login` validation. |
 | `authenticated` | A fresh password login succeeded. |
-| `unauthenticated` | The server started without a user token. |
+| `unauthenticated` | The CLI signed out locally, or the server started without a user token. |
 
 Tests inject account storage, secret discovery, client construction, and sleep
 through `auth.Dependencies`, so the state machine is verified without network
@@ -31,7 +31,7 @@ or filesystem side effects.
 
 ## When checks run
 
-- `dl` and `search` initialize app credentials, validate the selected secret,
+- `login`, `dl`, and `search` initialize app credentials, validate the selected secret,
   validate an existing token, and log in only when necessary.
 - `serve` performs the same app credential checks but may start without a user
   token. Its current public endpoint behavior is unchanged.
@@ -39,6 +39,20 @@ or filesystem side effects.
   email address. `--email` and `--token` are mutually exclusive.
 - Resource metadata requests report missing tracks/albums independently from
   authentication failures.
+
+## Local account commands
+
+`login` saves a successful session by default. `--nosave` keeps the session
+in the current process. `status` reads the saved account offline. It reports a
+saved token first, then an email and password available for sign-in, and
+otherwise a signed-out state. `auth doctor` checks online whether the token
+still works.
+
+`logout` clears the saved email, password, user ID, token, and the token's
+issuing App ID and Secret. It preserves the application's App ID and Secret
+and `last_bundle_sha256`. An absent account file or one that already has no
+user data requires no write. `logout --nosave` returns an error. Both `status`
+and `logout` skip update checks.
 
 ## Secret validation
 
@@ -62,14 +76,18 @@ test track.
 
 Token validation calls `user/login` with `user_auth_token` and the current App
 ID. A successful response must be JSON with a non-empty `user_auth_token`.
+When a user supplies a different token, the CLI carries a saved password across
+only if the response identifies the same account. It compares user IDs when
+both are available. If either ID is missing, it compares email addresses.
 
 | Result | Classification | Action |
 | --- | --- | --- |
 | 200 with non-empty token | Authenticated | Store the token and its issuing App ID. |
 | 200 HTML/non-JSON or empty token | Invalid response | Report a proxy/upstream response problem; do not rotate secrets. |
-| 401 token/authentication error | Invalid token | Clear the token and use a saved password or interactive login. |
+| 401 for the saved token | Invalid token | Sign in again with the saved password or prompt for credentials. |
+| 401 for a different token supplied with `--token` | Invalid token | Report the failure and preserve the saved account. |
 | 401 password login | Bad credentials | Report incorrect email/password; do not retry through another host. |
-| 400/401 App ID rejection | App ID mismatch | Retry once with the saved issuing App ID when available. |
+| 400/401 App ID rejection | App ID mismatch | Retry once with the saved issuing App ID when available. Skip a binding known to belong to a different token. |
 | 403 | Forbidden | Report the account/region restriction; do not refresh credentials. |
 | 429 | Rate limited | Return the error with the server's wait time, if available. Each password or token login makes a single attempt on this response. |
 | 5xx or transport failure | Temporary failure | A proxy login may retry once against the direct API. |

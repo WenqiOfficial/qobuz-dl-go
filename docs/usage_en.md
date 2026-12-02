@@ -14,22 +14,27 @@ Download a track or album by providing the URL or ID:
 ./qobuz-dl-go dl https://play.qobuz.com/track/123456
 ```
 
-## 2. Authentication
+## 2. Sign-in and account status
 
-The program prioritizes cached credentials from `account.json`. If no cache exists, you can log in via:
+`login` reads `account.json` next to the executable. On first use, it prompts for an email and password. If a token is saved, it validates the token online and can use the saved password to sign in again when the token expires. `dl` and `search` can also sign in when needed.
 
-**Interactive Login (Recommended)**:
-Simply run the download command - the program will prompt for email and password.
-
-**Command-line Login**:
 ```bash
-./qobuz-dl-go dl <url> --email your@email.com --password yourpassword
+./qobuz-dl-go login
+./qobuz-dl-go login --email user@example.com
+./qobuz-dl-go login --token "<user-auth-token>" --nosave
 ```
 
-**Token Login**:
+Passing `--email` always starts a fresh password login, even for the same email. You can supply the password with `--password`. `--email` and `--token` are mutually exclusive. If Qobuz rejects a newly supplied token, the command returns an error. `login --nosave` checks credentials for the current process only. Later commands read the existing account file.
+
 ```bash
-./qobuz-dl-go dl <url> --token <user-auth-token>
+./qobuz-dl-go status
+./qobuz-dl-go auth doctor
+./qobuz-dl-go logout
 ```
+
+`status` reads the local account offline. It reports a saved token, an email and password available for sign-in, or a signed-out state. Run `auth doctor` to check whether Qobuz still accepts the token.
+
+`logout` clears the local email, password, user ID, token, and its issuing app binding. It preserves the App ID, App Secret, and saved player script fingerprint. Repeating `logout` succeeds without writing. `logout --nosave` returns an error because signing out requires a local write. Both `status` and `logout` skip update checks.
 
 ## 3. Download Quality
 
@@ -101,13 +106,9 @@ Use `--threads` or `-n` to set the number of concurrent download threads (defaul
 *   `--noproxy`: Disable the built-in reverse proxy, equivalent to `--nocdn`; `--proxy` still configures your own transport proxy.
 *   `--app-id`, `--app-secret`: Manually specify App ID and Secret (usually not needed - auto-fetched).
 
-Passing `--email` explicitly forces a fresh password login, even when a valid
-token for the same email is already saved.
-
-Diagnose authentication state:
+Scripts can read online diagnostics as JSON.
 
 ```bash
-./qobuz-dl-go auth doctor
 ./qobuz-dl-go auth doctor --json
 ```
 
@@ -148,5 +149,5 @@ Generate shell auto-completion scripts:
 
 The program generates the following files in the same directory:
 
-*   `account.json`: Stores encrypted user credentials (Token, UserID, etc.).
+*   `account.json` stores account details and locally obfuscates passwords, tokens, and app secrets. Older plaintext account files are still supported.
 *   `config.json`: (Planned) For storing default download path, quality preferences, and other global settings.

@@ -24,11 +24,7 @@
     *   FLAC: Vorbis Comments 标签
     *   MP3: ID3v2 标签
 *   **🎨 封面获取**：下载并嵌入高质量专辑封面。
-*   **🔐 智能凭证管理**：
-    *   支持交互式登录。
-    *   支持通过命令行参数传递账号密码。
-    *   支持本地保存凭证 (`account.json`)。
-    *   提供 `--nosave` 选项以保护隐私。
+*   **🔐 账户管理** 支持通过 `login` 交互登录或传入邮箱密码、Token。`status` 查看本机保存的登录状态，`logout` 清除本机登录凭证。
 *   **🌐 网络支持**：全面支持 HTTP / HTTPS / SOCKS5 代理。
 *   **🚀 CDN 加速**：内置国内 CDN 加速，优化访问体验（可通过 `--nocdn` 或 `--noproxy` 禁用）。
 *   **🩺 认证诊断**：`auth doctor` 检查 App ID、Secret 与 Token，不输出敏感值。
@@ -59,14 +55,21 @@
 快速开始：
 
 ```bash
+# 登录并查看本地状态
+./qobuz-dl-go login
+./qobuz-dl-go status
+
 # 下载专辑
 ./qobuz-dl-go dl https://play.qobuz.com/album/xxx
 
 # 搜索并下载
 ./qobuz-dl-go search "Mili"
 
-# 诊断认证状态
+# 在线检查认证状态
 ./qobuz-dl-go auth doctor
+
+# 在本机退出账户
+./qobuz-dl-go logout
 
 # 查看帮助
 ./qobuz-dl-go --help
@@ -76,7 +79,7 @@
 
 程序运行后会在同级目录下生成以下文件：
 
-*   `account.json`: 存储本地混淆后的用户凭证（Token、UserID 等）。
+*   `account.json` 保存账户信息，其中的密码、Token 和 App Secret 会在本地混淆。`login --nosave` 只在当前进程使用凭证。
 *   `config.json`: (计划中) 用于存储默认下载路径、质量偏好等全局配置。
 
 ## ⚠️ 免责声明

@@ -14,22 +14,27 @@
 ./qobuz-dl-go dl https://play.qobuz.com/track/123456
 ```
 
-## 2. 身份验证
+## 2. 登录与账户状态
 
-程序会优先读取本地缓存的 `account.json`。如果没有缓存，可以通过以下方式登录：
+`login` 读取可执行文件同目录的 `account.json`。首次登录时按提示输入邮箱和密码。已有 Token 时，程序会先在线验证，过期后可用已保存的密码重新登录。`dl` 和 `search` 也可以在需要时登录。
 
-**交互式登录（推荐）**：
-直接运行下载命令，程序会提示输入邮箱和密码。
-
-**命令行参数登录**：
 ```bash
-./qobuz-dl-go dl <url> --email your@email.com --password yourpassword
+./qobuz-dl-go login
+./qobuz-dl-go login --email user@example.com
+./qobuz-dl-go login --token "<user-auth-token>" --nosave
 ```
 
-**使用 Token 登录**：
+显式传入 `--email` 总会触发密码登录，包括同一邮箱。可以用 `--password` 提供密码。`--email` 与 `--token` 互斥。新传入的 Token 被拒绝时，命令返回错误。`login --nosave` 仅在当前进程验证凭证，后续命令仍读取原有账户文件。
+
 ```bash
-./qobuz-dl-go dl <url> --token <user-auth-token>
+./qobuz-dl-go status
+./qobuz-dl-go auth doctor
+./qobuz-dl-go logout
 ```
+
+`status` 离线读取账户文件，显示本机已保存 Token、已保存可用于登录的邮箱和密码，或已退出。要确认 Qobuz 是否仍接受 Token，运行 `auth doctor`。
+
+`logout` 在本机清除邮箱、密码、用户 ID、Token 及其签发绑定，保留应用的 App ID、App Secret 和播放器脚本指纹。重复退出会直接成功并跳过写入。`logout --nosave` 会报错，因为退出需要写入账户文件。`status` 和 `logout` 都跳过更新检查。
 
 ## 3. 下载质量
 
@@ -101,12 +106,9 @@
 *   `--noproxy`: 禁用内置反向代理，等价于 `--nocdn`；`--proxy` 仍用于指定用户自己的传输代理。
 *   `--app-id`, `--app-secret`: 手动指定 App 已知的 ID 和密钥（通常不需要，程序会自动获取）。
 
-显式指定 `--email` 会强制重新登录，即使本地已有同一邮箱的有效 Token。
-
-诊断认证状态：
+脚本可以读取在线诊断结果。
 
 ```bash
-./qobuz-dl-go auth doctor
 ./qobuz-dl-go auth doctor --json
 ```
 
@@ -145,5 +147,5 @@
 
 程序运行后会在同级目录下生成以下文件：
 
-*   `account.json`: 存储加密后的用户凭证（Token、UserID 等）。
+*   `account.json` 保存账户信息，其中的密码、Token 和 App Secret 会在本地混淆。旧版明文账户文件可以继续使用。
 *   `config.json`: (计划中) 用于存储默认下载路径、质量偏好等全局配置。

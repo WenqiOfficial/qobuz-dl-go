@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -264,23 +263,11 @@ func isLikelyPreviewTrack(duration int) bool {
 	return duration > 0 && duration <= 45
 }
 
-func confirmContinuePreview(trackTitle string) bool {
-	fmt.Printf("\n[%s] appears to be a 30s preview. Continue downloading? [y/N]: ", trackTitle)
-	reader := bufio.NewReader(os.Stdin)
-	answer, _ := reader.ReadString('\n')
-	answer = strings.TrimSpace(strings.ToLower(answer))
-	return answer == "y" || answer == "yes"
-}
-
-func filterPreviewTasks(tasks []trackTask, confirm func(string) bool) []trackTask {
-	approved := make([]trackTask, 0, len(tasks))
-	for _, task := range tasks {
-		if isLikelyPreviewTrack(task.Track.Duration) && !confirm(task.Track.Title) {
-			continue
-		}
-		approved = append(approved, task)
+func needsPreviewConfirmation(catalog, audio int) bool {
+	if audio <= 0 {
+		return isLikelyPreviewTrack(catalog)
 	}
-	return approved
+	return isLikelyPreviewTrack(audio) && (catalog <= 0 || catalog > audio+2)
 }
 
 // displayState manages the terminal display state.
@@ -299,11 +286,7 @@ func newDisplayState() *displayState {
 	}
 }
 
-// clearAndRender clears previous output and renders new content.
-func (d *displayState) clearAndRender(content string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
+func (d *displayState) clearLocked() {
 	d.buffer.Reset()
 
 	// Move cursor up and clear previous lines if ANSI supported
@@ -314,8 +297,14 @@ func (d *displayState) clearAndRender(content string) {
 			d.buffer.WriteString("\033[2K") // Clear line
 		}
 	}
+	d.lastLines = 0
+}
 
-	// Write new content
+// clearAndRender clears previous output and renders new content.
+func (d *displayState) clearAndRender(content string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.clearLocked()
 	d.buffer.WriteString(content)
 
 	// Count new lines for next clear
@@ -330,18 +319,21 @@ func (d *displayState) renderFinal(content string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// Clear previous display first
-	if d.config.UseANSI && d.lastLines > 0 {
-		var clearBuf bytes.Buffer
-		for i := 0; i < d.lastLines; i++ {
-			clearBuf.WriteString("\033[A")
-			clearBuf.WriteString("\033[2K")
-		}
-		fmt.Print(clearBuf.String())
-	}
+	d.clearLocked()
+	fmt.Print(d.buffer.String(), content)
+}
 
-	fmt.Print(content)
-	d.lastLines = 0
+func (d *displayState) confirm(ctx context.Context, title string, ask func(string) bool) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ctx.Err() != nil || ask == nil {
+		return false
+	}
+	d.clearLocked()
+	if d.buffer.Len() > 0 {
+		fmt.Print(d.buffer.String())
+	}
+	return ask(title)
 }
 
 // buildThreadLine builds a single thread status line with fixed width.
@@ -407,6 +399,8 @@ func buildSongLine(songName string, status TrackStatus, progress int, width int)
 		statusStr = "v Complete"
 	case StatusFailed:
 		statusStr = "x Failed  "
+	case StatusSkipped:
+		statusStr = "- Skipped "
 	default:
 		statusStr = "  Unknown "
 	}
@@ -555,9 +549,6 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 	if e.OnProgress == nil && skipped > 0 {
 		fmt.Printf("[Skip] %d tracks already exist\n\n", skipped)
 	}
-	if e.ConfirmPreview == nil {
-		tasks = filterPreviewTasks(tasks, confirmContinuePreview)
-	}
 
 	if len(tasks) == 0 {
 		if e.OnProgress != nil {
@@ -585,7 +576,7 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 		threadTasks[i] = -1
 	}
 
-	var stateMu, previewMu sync.Mutex
+	var stateMu sync.Mutex
 	var failure error
 	var stopQueue bool
 	snapshot := func() Progress {
@@ -690,17 +681,13 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 					failed(err)
 					continue
 				}
-				if e.ConfirmPreview != nil && needsPreviewConfirmation(task.Track.Duration, urlInfo.Duration) {
-					previewMu.Lock()
-					approved := ctx.Err() == nil && e.ConfirmPreview(task.Track.Title)
-					previewMu.Unlock()
-					if !approved {
-						stateMu.Lock()
-						trackStates[taskIdx].Status = StatusSkipped
-						threadTasks[workerID] = -1
-						stateMu.Unlock()
-						continue
-					}
+				if needsPreviewConfirmation(task.Track.Duration, urlInfo.Duration) &&
+					!display.confirm(ctx, task.Track.Title, e.ConfirmPreview) {
+					stateMu.Lock()
+					trackStates[taskIdx].Status = StatusSkipped
+					threadTasks[workerID] = -1
+					stateMu.Unlock()
+					continue
 				}
 
 				// Determine actual file extension from server response
@@ -764,19 +751,10 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 
 	// Print summary
 	fmt.Println()
-	successCount := 0
-	failCount := 0
-	for _, ts := range trackStates {
-		if ts.Status == StatusComplete {
-			successCount++
-		} else if ts.Status == StatusFailed {
-			failCount++
-		}
-	}
-
+	progress := snapshot()
 	summaryLines := []string{
 		"Download Complete!",
-		fmt.Sprintf("Success: %d  |  Failed: %d  |  Skipped: %d", successCount, failCount, skipped),
+		fmt.Sprintf("Success: %d  |  Failed: %d  |  Skipped: %d", progress.Completed, progress.Failed, progress.Skipped),
 	}
 	printBox(summaryLines, boxWidth)
 
@@ -953,13 +931,6 @@ func resizeImage(img image.Image, maxDim int) image.Image {
 	return dst
 }
 
-func needsPreviewConfirmation(catalog, audio int) bool {
-	if audio <= 0 {
-		return isLikelyPreviewTrack(catalog)
-	}
-	return isLikelyPreviewTrack(audio) && (catalog <= 0 || catalog > audio+2)
-}
-
 // DownloadTrack downloads a track by ID to a local file.
 func (e *Engine) DownloadTrack(ctx context.Context, trackID string, quality int, outputDir string, onProgress ProgressCallback) error {
 	// 1. Fetch Track Metadata first
@@ -971,9 +942,6 @@ func (e *Engine) DownloadTrack(ctx context.Context, trackID string, quality int,
 	if e.OnProgress != nil {
 		e.OnProgress(Progress{Title: track.Performer.Name + " - " + track.Title, Total: 1})
 	}
-	if e.ConfirmPreview == nil && isLikelyPreviewTrack(track.Duration) && !confirmContinuePreview(track.Title) {
-		return ErrPreviewSkipped
-	}
 
 	// 2. Fetch Track URL (with fallback)
 	info, _, err := e.Client.GetTrackURLWithFallback(trackID, quality)
@@ -981,7 +949,7 @@ func (e *Engine) DownloadTrack(ctx context.Context, trackID string, quality int,
 		return fmt.Errorf("failed to get track URL: %w", err)
 	}
 
-	if e.ConfirmPreview != nil && needsPreviewConfirmation(track.Duration, info.Duration) && !e.ConfirmPreview(track.Title) {
+	if needsPreviewConfirmation(track.Duration, info.Duration) && (e.ConfirmPreview == nil || !e.ConfirmPreview(track.Title)) {
 		return ErrPreviewSkipped
 	}
 

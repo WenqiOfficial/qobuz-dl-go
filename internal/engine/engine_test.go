@@ -1,10 +1,6 @@
 package engine
 
-import (
-	"testing"
-
-	"github.com/WenqiOfficial/qobuz-dl-go/internal/api"
-)
+import "testing"
 
 func TestIsLikelyPreviewTrack(t *testing.T) {
 	tests := []struct {
@@ -27,23 +23,22 @@ func TestIsLikelyPreviewTrack(t *testing.T) {
 	}
 }
 
-func TestFilterPreviewTasks(t *testing.T) {
-	tasks := []trackTask{
-		{Track: api.TrackMetadata{Title: "Preview", Duration: 30}},
-		{Track: api.TrackMetadata{Title: "Full track", Duration: 180}},
-		{Track: api.TrackMetadata{Title: "Rejected preview", Duration: 30}},
-	}
-	var prompted []string
-
-	filtered := filterPreviewTasks(tasks, func(title string) bool {
-		prompted = append(prompted, title)
-		return title == "Preview"
-	})
-
-	if len(prompted) != 2 || prompted[0] != "Preview" || prompted[1] != "Rejected preview" {
-		t.Fatalf("prompted for %v, want both preview tracks in order", prompted)
-	}
-	if len(filtered) != 2 || filtered[0].Track.Title != "Preview" || filtered[1].Track.Title != "Full track" {
-		t.Fatalf("filtered tasks = %v, want approved preview and full track", filtered)
+func TestNeedsPreviewConfirmation(t *testing.T) {
+	for _, test := range []struct {
+		catalog, audio int
+		confirm        bool
+	}{
+		{180, 30, true},
+		{30, 30, false},
+		{32, 30, false},
+		{0, 30, true},
+		{30, 0, true},
+		{30, 180, false},
+		{180, 0, false},
+		{0, 0, false},
+	} {
+		if got := needsPreviewConfirmation(test.catalog, test.audio); got != test.confirm {
+			t.Errorf("catalog %d, audio %d: got %t, want %t", test.catalog, test.audio, got, test.confirm)
+		}
 	}
 }

@@ -8,7 +8,21 @@ Run `qobuz-dl-go` or `qobuz-dl-go tui` in an interactive terminal. The menus use
 
 Press `/` to search and Tab to switch between albums, tracks and artists. Select a track or album, then press Enter to queue it. Wide terminals show a queue on the right. Press `F2` to manage tasks, cancel or retry a download, or answer a pending preview prompt. Downloads run inside the app. Quitting with unfinished tasks prompts for confirmation.
 
-The home screen reads the local account. Search and download check your session as needed. After browser, email or token sign-in, choose whether to remember the account. Use `tui --nosave` for a temporary session. The account page can also validate the app credentials and any existing token online.
+The home screen reads the local account offline. Search and download check the session when needed. After sign-in, choose 记住此账户 to remember the account or 仅本次使用 to use it for this session. The pending action then resumes. Run `tui --nosave` to keep new credentials in memory only.
+
+### Token sign-in
+
+1. Choose 账户 → 登录 → Token 登录, paste the user token and press Enter. The app tries existing app credentials first and discovers missing credentials automatically.
+2. If the token requires a particular app, click 高级选项 or press Tab and Enter. Supply the App ID alone or enter both the App ID and App Secret. A blank secret lets the app reuse a matching local secret. Tokens and secrets stay masked.
+3. Tab and Shift+Tab move between fields. Ctrl+U clears the current field. A failed check keeps the inputs and selects the field that needs attention. A rate limit with a server-provided wait time shows a countdown. Press Esc during validation to return to the form.
+
+### Account center
+
+已保存 means the account exists locally. Choose 检查连接 for online token and app credential results, a masked App ID and the active route. This check never submits a password or writes the account file.
+
+- 管理应用凭证 validates the new app credentials and any current token before applying changes. You can also configure app credentials while signed out. Changes during a temporary session stay in memory.
+- 重新登录 authenticates again with the current account's saved email and password, or opens a prefilled token form for a token-only account. 切换账户 starts a fresh sign-in.
+- Pending downloads block account switching, app credential changes and sign-out. If the queue pauses for authentication, sign in and resume from the account or task center.
 
 ## 1. Basic Download
 

@@ -50,6 +50,8 @@ type dialog struct {
 	choices     []row
 	selected    int
 	field       *editor
+	form        *credentialForm
+	onBack      func()
 	waiting     bool
 	cancel      context.CancelFunc
 	deadline    time.Time
@@ -81,6 +83,7 @@ type app struct {
 	user             config.Account
 	client           *api.Client
 	clientUsed       bool
+	check            accountCheck
 	persist          bool
 	readError        bool
 	prefs            config.Config
@@ -195,7 +198,7 @@ func (ui *app) run() error {
 			if expired {
 				ui.message = ""
 			}
-			if !expired && ui.active == nil && !ui.current().loading && (ui.popup == nil || !ui.popup.waiting) && !ui.installing {
+			if !expired && ui.active == nil && !ui.current().loading && (ui.popup == nil || (!ui.popup.waiting && ui.popup.deadline.IsZero())) && !ui.installing {
 				continue
 			}
 			ui.frame++
@@ -230,11 +233,14 @@ func (ui *app) push(target page) *view {
 }
 
 func (ui *app) back() {
-	if ui.popup != nil {
-		if cancel := ui.popup.cancel; cancel != nil {
-			cancel()
-		}
+	if popup := ui.popup; popup != nil {
 		ui.popup = nil
+		if popup.cancel != nil {
+			popup.cancel()
+		}
+		if popup.onBack != nil {
+			popup.onBack()
+		}
 		return
 	}
 	if len(ui.stack) > 1 {
@@ -285,9 +291,14 @@ func (ui *app) choose(title, note string, choices ...row) {
 }
 
 func (ui *app) prompt(title, note, initial string, hidden bool, submit func(string)) {
+	field := newEditor(initial, hidden)
+	field.submit = submit
+	ui.popup = &dialog{title: title, note: note, field: field}
+}
+
+func newEditor(initial string, hidden bool) *editor {
 	content := []rune(initial)
-	ui.popup = &dialog{title: title, note: note,
-		field: &editor{text: content, cursor: len(content), selected: len(content) > 0, hidden: hidden, submit: submit}}
+	return &editor{text: content, cursor: len(content), selected: len(content) > 0, hidden: hidden}
 }
 
 func (ui *app) activate(index int) {
@@ -313,6 +324,10 @@ func (ui *app) activate(index int) {
 
 func (ui *app) move(delta int) {
 	if ui.popup != nil {
+		if ui.popup.form != nil {
+			ui.popup.moveControl(delta)
+			return
+		}
 		count := len(ui.popup.choices)
 		if count > 0 {
 			ui.popup.selected = (ui.popup.selected + delta + count) % count
@@ -335,6 +350,9 @@ func (ui *app) key(event *tcell.EventKey) {
 	}
 	if ui.pasting {
 		if ui.popup != nil && ui.popup.field != nil && key == tcell.KeyRune {
+			if ui.popup.form != nil {
+				ui.popup.note = ""
+			}
 			ui.popup.field.insert(event.Rune())
 		}
 		return
@@ -345,6 +363,10 @@ func (ui *app) key(event *tcell.EventKey) {
 	}
 	if key == tcell.KeyEscape {
 		ui.back()
+		return
+	}
+	if ui.popup != nil && ui.popup.form != nil {
+		ui.credentialKey(event)
 		return
 	}
 	if ui.popup != nil && ui.popup.field != nil {

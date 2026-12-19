@@ -158,24 +158,36 @@ func (m *Manager) LoadAccount() error {
 
 // Prepare runs the full credential, token, and login sequence.
 func (m *Manager) Prepare() (*api.Client, *config.Account, error) {
-	return m.prepare(context.Background(), nil)
+	return m.PrepareContext(context.Background())
+}
+
+func (m *Manager) PrepareContext(ctx context.Context) (*api.Client, *config.Account, error) {
+	return m.prepare(ctx, nil)
+}
+
+func (m *Manager) prepareApplication(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := m.validateOptions(); err != nil {
+		return err
+	}
+	if err := m.loadAccount(); err != nil {
+		return fmt.Errorf("load account %s: %w", config.GetAccountPath(), err)
+	}
+	_, err := m.prepareAppCredentials(ctx)
+	return err
 }
 
 func (m *Manager) prepare(ctx context.Context, browser *oauthConfig) (*api.Client, *config.Account, error) {
-	if err := m.validateOptions(); err != nil {
-		return nil, nil, err
-	}
-	if err := m.loadAccount(); err != nil {
-		return nil, nil, fmt.Errorf("load account %s: %w", config.GetAccountPath(), err)
-	}
-	if _, err := m.prepareAppCredentials(ctx); err != nil {
+	if err := m.prepareApplication(ctx); err != nil {
 		return nil, nil, err
 	}
 	if browser != nil {
 		if err := m.loginWithBrowser(ctx, *browser); err != nil {
 			return nil, nil, err
 		}
-	} else if err := m.ensureUserAuthentication(); err != nil {
+	} else if err := m.ensureUserAuthentication(ctx); err != nil {
 		return nil, nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -208,16 +220,39 @@ func (m *Manager) SavePrepared() error {
 
 // PrepareDiagnostics prepares app credentials without logging in or saving.
 func (m *Manager) PrepareDiagnostics() (*api.Client, *config.Account, error) {
-	if err := m.validateOptions(); err != nil {
-		return nil, nil, err
-	}
-	if err := m.loadAccount(); err != nil {
-		return nil, nil, fmt.Errorf("load account %s: %w", config.GetAccountPath(), err)
-	}
-	if _, err := m.prepareAppCredentials(context.Background()); err != nil {
+	if err := m.prepareApplication(context.Background()); err != nil {
 		return nil, nil, err
 	}
 	return m.client, m.account, nil
+}
+
+func (m *Manager) CheckCredentials(ctx context.Context) error {
+	if strings.TrimSpace(m.options.Email) != "" {
+		return m.prepareApplication(ctx)
+	}
+	if err := m.loadAccount(); err != nil {
+		return err
+	}
+	token := strings.TrimSpace(m.options.Token)
+	if token == "" {
+		token = m.account.UserToken
+	}
+	usingSavedToken := token == m.account.UserToken
+	if err := m.prepareApplication(ctx); err != nil {
+		return err
+	}
+	if token != "" {
+		response, err := m.validateTokenWithAppAffinity(ctx, token)
+		if err != nil {
+			return err
+		}
+		m.updateAccountFromToken(response, usingSavedToken)
+		m.state = StateTokenValid
+	} else {
+		m.state = StateUnauthenticated
+	}
+	m.syncAccountCredentials()
+	return ctx.Err()
 }
 
 // ValidateUserToken validates a token against the prepared app credentials.
@@ -229,7 +264,7 @@ func (m *Manager) ValidateUserToken(token string) (*api.LoginResponse, error) {
 	if token == "" {
 		return nil, fmt.Errorf("user token is empty")
 	}
-	response, err := m.validateTokenWithAppAffinity(token)
+	response, err := m.validateTokenWithAppAffinity(context.Background(), token)
 	if err == nil {
 		m.state = StateTokenValid
 	}
@@ -284,7 +319,7 @@ func (m *Manager) prepareAppCredentials(ctx context.Context) (*api.Client, error
 		return nil, fmt.Errorf("--app-secret requires --app-id or a saved App ID")
 	}
 	if appID == "" {
-		return m.refreshAppCredentials("")
+		return m.refreshAppCredentials(ctx, "")
 	}
 
 	client, err := m.newClient(appID, appSecret)
@@ -314,14 +349,17 @@ func (m *Manager) prepareAppCredentials(ctx context.Context) (*api.Client, error
 	if explicitSecret {
 		return nil, fmt.Errorf("custom App ID/App Secret failed validation; explicit credentials are not replaced automatically: %w", validationErr)
 	}
-	return m.refreshAppCredentials(pinnedAppID)
+	return m.refreshAppCredentials(ctx, pinnedAppID)
 }
 
-func (m *Manager) refreshAppCredentials(pinnedAppID string) (*api.Client, error) {
+func (m *Manager) refreshAppCredentials(ctx context.Context, pinnedAppID string) (*api.Client, error) {
 	m.print("App credentials are missing or invalid. Fetching fresh credentials...")
 	fetchedID, candidates, fetchErr := m.deps.FetchSecretCandidates(m.options.ProxyURL, !m.options.DisableProxySite, func(digest string) {
 		m.observedBundleSHA256 = digest
 	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if fetchErr != nil {
 		return nil, fmt.Errorf("fetch app credentials: %w", fetchErr)
 	}
@@ -340,7 +378,7 @@ func (m *Manager) refreshAppCredentials(pinnedAppID string) (*api.Client, error)
 	if err != nil {
 		return nil, err
 	}
-	validSecret, err := client.FindValidSecret(secretCandidateValues(candidates))
+	validSecret, err := client.WithContext(ctx).FindValidSecret(secretCandidateValues(candidates))
 	if err != nil {
 		return nil, fmt.Errorf("validate refreshed app credentials: %w", err)
 	}
@@ -378,7 +416,7 @@ func (m *Manager) validateSecretWithRetry(ctx context.Context, client *api.Clien
 	return client.ValidateSecretDetailed()
 }
 
-func (m *Manager) ensureUserAuthentication() error {
+func (m *Manager) ensureUserAuthentication(ctx context.Context) error {
 	forcePasswordLogin := strings.TrimSpace(m.options.Email) != ""
 	if forcePasswordLogin {
 		m.clearToken()
@@ -392,7 +430,7 @@ func (m *Manager) ensureUserAuthentication() error {
 	if userToken != "" && !forcePasswordLogin {
 		m.print("Validating user token...")
 		usingSavedToken := userToken == m.account.UserToken
-		response, tokenErr := m.validateTokenWithAppAffinity(userToken)
+		response, tokenErr := m.validateTokenWithAppAffinity(ctx, userToken)
 		if tokenErr == nil {
 			m.updateAccountFromToken(response, usingSavedToken)
 			m.state = StateTokenValid
@@ -414,7 +452,7 @@ func (m *Manager) ensureUserAuthentication() error {
 			m.state = StateUnauthenticated
 			return nil
 		}
-		response, loginErr := m.loginWithPassword(email, password)
+		response, loginErr := m.loginWithPassword(ctx, email, password)
 		if loginErr != nil {
 			return loginErr
 		}
@@ -429,11 +467,13 @@ func (m *Manager) ensureUserAuthentication() error {
 	return nil
 }
 
-func (m *Manager) validateTokenWithAppAffinity(token string) (*api.LoginResponse, error) {
-	response, err := m.client.LoginWithToken(token)
-	explicitAppID := strings.TrimSpace(m.options.AppID) != ""
+func (m *Manager) validateTokenWithAppAffinity(ctx context.Context, token string) (*api.LoginResponse, error) {
+	client := m.client.WithContext(ctx)
+	response, err := client.LoginWithToken(token)
+	m.client.UserToken = client.UserToken
+	explicitApp := strings.TrimSpace(m.options.AppID) != "" || strings.TrimSpace(m.options.AppSecret) != ""
 	boundToOtherToken := m.account.UserToken != "" && m.account.UserToken != token
-	if !errors.Is(err, api.ErrAppIDRejected) || explicitAppID ||
+	if !errors.Is(err, api.ErrAppIDRejected) || explicitApp ||
 		boundToOtherToken || m.account.TokenAppID == "" || m.account.TokenAppID == m.client.AppID {
 		return response, err
 	}
@@ -445,11 +485,16 @@ func (m *Manager) validateTokenWithAppAffinity(token string) (*api.LoginResponse
 	if clientErr != nil {
 		return nil, clientErr
 	}
-	response, affinityErr := affinityClient.LoginWithToken(token)
+	response, affinityErr := affinityClient.WithContext(ctx).LoginWithToken(token)
 	if affinityErr != nil {
 		return nil, fmt.Errorf("validate token with its issuing App ID %s after App ID %s was rejected: %w", m.account.TokenAppID, m.client.AppID, affinityErr)
 	}
+	if status, checkErr := m.validateSecretWithRetry(ctx, affinityClient); status != api.SecretStatusValid {
+		m.state = StateAppCredentials
+		return nil, fmt.Errorf("validate credentials of the token's issuing app: %w", checkErr)
+	}
 	*m.client = *affinityClient
+	m.client.UserToken = response.UserAuthToken
 	return response, nil
 }
 
@@ -466,7 +511,7 @@ func (m *Manager) resolveLoginCredentials() (string, string) {
 	return email, password
 }
 
-func (m *Manager) loginWithPassword(email, password string) (*api.LoginResponse, error) {
+func (m *Manager) loginWithPassword(ctx context.Context, email, password string) (*api.LoginResponse, error) {
 	if email == "" || password == "" {
 		if !m.options.AllowPrompt {
 			return nil, ErrLoginRequired
@@ -482,10 +527,11 @@ func (m *Manager) loginWithPassword(email, password string) (*api.LoginResponse,
 	}
 
 	m.print("Logging in...")
-	response, err := m.client.Login(email, password)
+	response, err := m.client.WithContext(ctx).Login(email, password)
 	if err != nil {
 		return nil, fmt.Errorf("login failed: %w", err)
 	}
+	m.client.UserToken = response.UserAuthToken
 	if !strings.EqualFold(strings.TrimSpace(m.account.Email), email) {
 		m.account.UserID = 0
 	}

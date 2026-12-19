@@ -149,7 +149,9 @@ func (ui *app) header(width int) {
 		ui.text(17, 0, width-right-21, ui.route()+"   /   "+qualityName(ui.prefs.Quality), paint(muted, panel))
 	}
 	color := muted
-	if ui.client != nil {
+	if ui.check.token == expiredToken {
+		color = amber
+	} else if ui.client != nil {
 		color = teal
 	}
 	ui.text(width-right-2, 0, right, name, paint(color, panel).Bold(true))
@@ -186,7 +188,7 @@ func (ui *app) dashboard(width, height int, rows []row) {
 		top += 5
 	}
 	heading := "音乐中心"
-	if ui.client != nil {
+	if ui.client != nil && ui.check.token != expiredToken {
 		heading = "你好，" + ui.identity()
 	}
 	if bottom-top > lines {
@@ -247,7 +249,7 @@ func (ui *app) wave(left, center, width int) {
 
 func (ui *app) list(width, height int, rows []row) {
 	current := ui.current()
-	heading := []string{"首页", "下载", "搜索", "专辑", "账户", "设置", "应用更新", "任务中心"}[current.page]
+	heading := []string{"首页", "下载", "搜索", "专辑", "账户中心", "设置", "应用更新", "任务中心"}[current.page]
 	pad := max(2, (width-102)/2)
 	top := 2
 	if height < 14 {
@@ -261,14 +263,14 @@ func (ui *app) list(width, height int, rows []row) {
 		text += " " + ui.spinner()
 	}
 	ui.text(pad, top, width-2*pad, text, paint(teal, ink).Bold(true))
-	ui.bind(pad, top, 10, 1, ui.back)
+	ui.bind(pad, top, 12, 1, ui.back)
 	top++
-	if height >= 15 {
+	if current.page == account {
+		top = ui.accountPanel(pad, top, width-2*pad, height-3-top, len(rows))
+	} else if height >= 15 {
 		top++
 		var caption string
 		switch current.page {
-		case account:
-			caption = ui.sessionLabel()
 		case download:
 			caption = ui.target.detail
 		case updates:
@@ -460,6 +462,10 @@ func (ui *app) footer(width, height int) {
 func (ui *app) overlay(width, height int) {
 	popup := ui.popup
 	ui.hits = ui.hits[:0]
+	if popup.form != nil {
+		ui.credentialOverlay(width, height)
+		return
+	}
 	box := min(60, width-2)
 	lines := min(height-1, 6+max(1, len(popup.choices)))
 	top, left := (height-lines)/2, (width-box)/2
@@ -495,27 +501,7 @@ func (ui *app) overlay(width, height int) {
 		return
 	}
 	if field := popup.field; field != nil {
-		value := field.text
-		if field.hidden {
-			value = []rune(strings.Repeat("•", len(value)))
-		}
-		span := box - 6
-		start, offset := field.cursor, 0
-		for start > 0 {
-			size := cellWidth.RuneWidth(value[start-1])
-			if offset+size >= span {
-				break
-			}
-			offset += size
-			start--
-		}
-		ui.fill(left+2, line, box-4, 1, ink)
-		style := paint(snow, ink)
-		if field.selected {
-			style = paint(ink, teal)
-		}
-		ui.text(left+3, line, span, string(value[start:]), style)
-		ui.screen.ShowCursor(left+3+offset, line)
+		ui.drawEditor(field, left+2, line, box-4, "")
 		ui.text(left+2, line+2, box-4, "Enter 确认  ·  Ctrl U 清空", paint(teal, tile))
 		ui.bind(left+2, line+2, 11, 1, func() { ui.edit(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone)) })
 		return
@@ -528,5 +514,36 @@ func (ui *app) overlay(width, height int) {
 		ui.fill(left+2, line+index, box-4, 1, bg)
 		ui.text(left+3, line+index, box-6, fmt.Sprintf("%d   %s", index+1, choice.title), paint(fg, bg).Bold(true))
 		ui.bind(left+2, line+index, box-4, 1, func() { ui.activate(index) })
+	}
+}
+
+func (ui *app) drawEditor(field *editor, left, line, width int, placeholder string) {
+	value := field.text
+	if field.hidden {
+		value = []rune(strings.Repeat("•", len(value)))
+	}
+	span := width - 2
+	start, offset := field.cursor, 0
+	for start > 0 {
+		size := cellWidth.RuneWidth(value[start-1])
+		if offset+size >= span {
+			break
+		}
+		offset += size
+		start--
+	}
+	ui.fill(left, line, width, 1, ink)
+	focused := field == ui.popup.field
+	style := paint(snow, ink)
+	if focused && field.selected {
+		style = paint(ink, teal)
+	}
+	if len(value) == 0 {
+		ui.text(left+1, line, span, placeholder, paint(muted, ink))
+	} else {
+		ui.text(left+1, line, span, string(value[start:]), style)
+	}
+	if focused {
+		ui.screen.ShowCursor(left+1+offset, line)
 	}
 }

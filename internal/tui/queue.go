@@ -144,7 +144,7 @@ func (ui *app) startNext() {
 	manager := ui.manager(ui.options)
 	previous := ui.client
 	go func() {
-		_, _, err := manager.Prepare()
+		_, _, err := manager.PrepareContext(ctx)
 		ui.post(func() {
 			if ctx.Err() != nil {
 				return
@@ -156,6 +156,7 @@ func (ui *app) startNext() {
 				return
 			}
 			if err != nil {
+				ui.check = checkResult(manager, err)
 				ui.finish(task, previous, err)
 				return
 			}
@@ -242,6 +243,9 @@ func (ui *app) finish(task *job, client *api.Client, err error) {
 		}
 		expired := errors.Is(err, api.ErrTokenInvalid)
 		missing := errors.Is(err, auth.ErrLoginRequired) || errors.Is(err, api.ErrBadCredentials)
+		if client == ui.client && (expired || missing) {
+			ui.check.token = expiredToken
+		}
 		if (expired || missing) && !task.retried && !ui.rateLimited {
 			task.retried, task.state = true, queued
 			if client == ui.client {

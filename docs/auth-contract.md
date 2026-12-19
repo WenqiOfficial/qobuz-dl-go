@@ -77,6 +77,21 @@ keys stay out of account storage and diagnostic output.
 Live testing still needs a registered app to verify callback support,
 form exchange, and whether the provider enforces PKCE.
 
+## Terminal account center
+
+The terminal prepares sign-ins and app credential edits on a copy of the
+current account with automatic saving disabled. An error or cancellation
+discards that attempt. A completed check can only update the active session
+after the UI accepts its result. A temporary session never writes its
+credentials during queue validation or an app credential edit.
+
+`Manager.CheckCredentials` validates the proposed app and, when present, the
+current token without password fallback. Changing the App ID still requires
+checking the original token before accepting the new binding. With a pending
+`--email` login, diagnostics only check the app. An app-only configuration
+can be saved while signed out. The connection check displays its results
+without adopting the prepared client or saving the account.
+
 ## Secret validation
 
 Secret validation sends a signed `track/getFileUrl` request for a known track.
@@ -110,7 +125,7 @@ both are available. If either ID is missing, it compares email addresses.
 | 401 for the saved token | Invalid token | Sign in again with the saved password or prompt for credentials. |
 | 401 for a different token supplied with `--token` | Invalid token | Report the failure and preserve the saved account. |
 | 401 password login | Bad credentials | Report incorrect email/password; do not retry through another host. |
-| 400/401 App ID rejection | App ID mismatch | Retry once with the saved issuing App ID when available. Skip a binding known to belong to a different token. |
+| 400/401 App ID rejection | App ID mismatch | With automatic credentials, retry once with the token's saved issuing app and verify its secret before adopting it. Skip bindings for a different token. |
 | 403 | Forbidden | Report the account/region restriction; do not refresh credentials. |
 | 429 | Rate limited | Return the error with the server's wait time, if available. Each password or token login makes a single attempt on this response. |
 | 5xx or transport failure | Temporary failure | A proxy login may retry once against the direct API. |

@@ -657,6 +657,61 @@ func TestBundleFingerprintFollowsAccountSave(t *testing.T) {
 	}
 }
 
+func TestCheckCredentialsBeforeApplyingAppChange(t *testing.T) {
+	for _, scenario := range []struct {
+		name, token string
+		reject      bool
+	}{
+		{name: "signed out"},
+		{name: "current token", token: "saved-token"},
+		{name: "rejected token", token: "saved-token", reject: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			account := config.Account{AppID: "old-app", AppSecret: "old-secret", UserToken: scenario.token}
+			if scenario.token != "" {
+				account.Email, account.Password = "listener@example.test", "saved-password"
+			}
+			var logins atomic.Int32
+			env := newTestEnv(t, func(writer http.ResponseWriter, request *http.Request) {
+				if request.URL.Path == "/track/getFileUrl" {
+					writer.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				logins.Add(1)
+				query := request.URL.Query()
+				if query.Get("user_auth_token") != scenario.token || query.Has("password") || query.Get("app_id") != "new-app" {
+					t.Error("expected only the existing token under the selected App ID")
+				}
+				if scenario.reject {
+					writer.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				_, _ = io.WriteString(writer, `{"user_auth_token":"verified-token"}`)
+			}, &account, Options{AppID: "new-app", AppSecret: "new-secret", Save: true})
+			err := env.Manager.CheckCredentials(t.Context())
+			if env.Saves.Load() != 0 || logins.Load() > 1 {
+				t.Fatal("credential check saved or repeated login")
+			}
+			if scenario.reject {
+				if !errors.Is(err, api.ErrTokenInvalid) || env.Manager.SavePrepared() == nil || account.AppID != "old-app" || account.UserToken != scenario.token {
+					t.Fatal("rejected change must preserve the original binding")
+				}
+				return
+			}
+			if err != nil || account.AppID != "new-app" || env.Manager.SavePrepared() != nil || env.Saves.Load() != 1 {
+				t.Fatalf("failed to apply verified credentials: %v", err)
+			}
+			if scenario.token == "" {
+				if logins.Load() != 0 || env.Manager.State() != StateUnauthenticated {
+					t.Fatal("app-only check started a user session")
+				}
+			} else if account.UserToken != "verified-token" || account.TokenAppID != account.AppID || account.TokenAppSecret != account.AppSecret {
+				t.Fatal("verified token was not bound to the new app")
+			}
+		})
+	}
+}
+
 func TestPreparePersistsExplicitAppCredentials(t *testing.T) {
 	env := newTestEnv(t, func(writer http.ResponseWriter, request *http.Request) {
 		writer.WriteHeader(http.StatusUnauthorized)

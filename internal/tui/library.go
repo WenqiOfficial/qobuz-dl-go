@@ -169,6 +169,9 @@ func (ui *app) queryCatalog(target *view, query string, kind int, artistID strin
 			cancel()
 			target.loading = false
 			if err != nil {
+				if errors.Is(err, api.ErrTokenInvalid) && ui.client == client {
+					ui.check.token = expiredToken
+				}
 				if retry && errors.Is(err, api.ErrTokenInvalid) && ui.client == client && ui.current() == target && ui.popup == nil {
 					ui.client = nil
 					ui.withLogin(func() { ui.queryCatalog(target, query, kind, artistID, false) })
@@ -287,6 +290,7 @@ func (ui *app) settingsRows() []row {
 			}
 			ui.prefs.NoCDN = !ui.prefs.NoCDN
 			ui.client = nil
+			ui.check = accountCheck{}
 		}},
 		{"保存为默认设置", "", func() {
 			if err := config.SavePreferences(ui.prefs); err != nil {

@@ -2,6 +2,14 @@
 
 **English** | [中文](usage.md)
 
+## Full-screen terminal
+
+Run `qobuz-dl-go` or `qobuz-dl-go tui` in an interactive terminal. The menus use Chinese labels. Navigate with the arrow keys and Enter, number keys, or the mouse. Press `Esc` to go back, `F1` for home, and `Q` to quit.
+
+Press `/` to search and Tab to switch between albums, tracks and artists. Select a track or album, then press Enter to queue it. Wide terminals show a queue on the right. Press `F2` to manage tasks, cancel or retry a download, or answer a pending preview prompt. Downloads run inside the app. Quitting with unfinished tasks prompts for confirmation.
+
+The home screen reads the local account. Search and download check your session as needed. After email or token sign-in, choose whether to remember the account. Use `tui --nosave` for a temporary session. The account page can also validate the app credentials and any existing token online.
+
 ## 1. Basic Download
 
 Download a track or album by providing the URL or ID:
@@ -150,4 +158,4 @@ Generate shell auto-completion scripts:
 The program generates the following files in the same directory:
 
 *   `account.json` stores account details and locally obfuscates passwords, tokens, and app secrets. Older plaintext account files are still supported.
-*   `config.json`: (Planned) For storing default download path, quality preferences, and other global settings.
+*   `config.json` stores the terminal interface's directory, quality, album concurrency and connection mode when you save defaults in Settings.

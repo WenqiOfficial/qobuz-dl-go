@@ -33,6 +33,7 @@ go.work.sum
 
 /qobuz-dl
 account.json
+/config.json
 /release
 /workers
 /update_temp

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -25,12 +26,25 @@ import (
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/api"
 )
 
+type Progress struct {
+	Title     string
+	Percent   int
+	Total     int
+	Completed int
+	Failed    int
+	Skipped   int
+}
+
+var ErrPreviewSkipped = errors.New("preview download cancelled by user")
+
 // Engine is the core download engine that coordinates API calls,
 // file downloads, and metadata tagging operations.
 type Engine struct {
-	Client      *api.Client
-	Tagger      *Tagger
-	Concurrency int // Number of concurrent downloads (default: 3)
+	OnProgress     func(Progress)
+	ConfirmPreview func(string) bool
+	Client         *api.Client
+	Tagger         *Tagger
+	Concurrency    int // Number of concurrent downloads (default: 3)
 }
 
 // New creates a new Engine instance with the given API client.
@@ -100,6 +114,7 @@ const (
 	StatusDownloading
 	StatusComplete
 	StatusFailed
+	StatusSkipped
 )
 
 // trackState holds the current state of a track for display.
@@ -457,17 +472,21 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 
 	totalTracks := len(album.Tracks.Items)
 
-	// Print header with proper alignment
-	fmt.Println()
-	boxWidth := 74
-	headerLines := []string{
-		fmt.Sprintf("Album:  %s", truncateToWidth(album.Title, boxWidth-14)),
-		fmt.Sprintf("Artist: %s", truncateToWidth(album.Artist.Name, boxWidth-14)),
-		fmt.Sprintf("Tracks: %d", totalTracks),
-		fmt.Sprintf("Threads: %d", e.Concurrency),
+	const boxWidth = 74
+	if e.OnProgress == nil {
+		// Print header with proper alignment
+		fmt.Println()
+		headerLines := []string{
+			fmt.Sprintf("Album:  %s", truncateToWidth(album.Title, boxWidth-14)),
+			fmt.Sprintf("Artist: %s", truncateToWidth(album.Artist.Name, boxWidth-14)),
+			fmt.Sprintf("Tracks: %d", totalTracks),
+			fmt.Sprintf("Threads: %d", e.Concurrency),
+		}
+		printBox(headerLines, boxWidth)
+		fmt.Println()
+	} else {
+		e.OnProgress(Progress{Title: album.Artist.Name + " - " + album.Title, Total: totalTracks})
 	}
-	printBox(headerLines, boxWidth)
-	fmt.Println()
 
 	// 2. Prepare Album Directory
 	folderName := sanitizeFilename(fmt.Sprintf("%s - %s", album.Artist.Name, album.Title))
@@ -481,23 +500,29 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 	var coverDataSave []byte  // Original quality for saving to cover.jpg
 	var coverDataEmbed []byte // Optimized for embedding in audio files
 	if album.Image.Large != "" {
-		fmt.Print("[Cover] Downloading... ")
+		if e.OnProgress == nil {
+			fmt.Print("[Cover] Downloading... ")
+		}
 
 		// Always download original quality
-		coverDataSave, err = e.downloadCoverOriginal(album.Image.Large)
+		coverDataSave, err = e.downloadCoverOriginal(ctx, album.Image.Large)
 		if err == nil {
 			_ = e.saveCoverFile(albumDir, coverDataSave)
 			// Optimize for embedding (resize if >1600px, compress if >2MB)
 			coverDataEmbed = optimizeCoverForEmbed(coverDataSave)
 		}
 
-		if coverDataSave != nil {
-			fmt.Println("Done")
-		} else {
-			fmt.Println("Failed (continuing without cover)")
+		if e.OnProgress == nil {
+			if coverDataSave != nil {
+				fmt.Println("Done")
+			} else {
+				fmt.Println("Failed (continuing without cover)")
+			}
 		}
 	}
-	fmt.Println()
+	if e.OnProgress == nil {
+		fmt.Println()
+	}
 
 	// 4. Build task queue
 	// Note: We'll determine actual file extension when we get the URL response from server
@@ -527,15 +552,20 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 		})
 	}
 
-	if skipped > 0 {
+	if e.OnProgress == nil && skipped > 0 {
 		fmt.Printf("[Skip] %d tracks already exist\n\n", skipped)
 	}
-
-	tasks = filterPreviewTasks(tasks, confirmContinuePreview)
+	if e.ConfirmPreview == nil {
+		tasks = filterPreviewTasks(tasks, confirmContinuePreview)
+	}
 
 	if len(tasks) == 0 {
-		fmt.Println("[Done] No tracks remain to download.")
-		return nil
+		if e.OnProgress != nil {
+			e.OnProgress(Progress{Title: album.Artist.Name + " - " + album.Title, Total: totalTracks, Skipped: skipped, Percent: 100})
+		} else {
+			fmt.Println("[Done] No tracks remain to download.")
+		}
+		return ctx.Err()
 	}
 
 	// 5. Initialize track states for display
@@ -555,7 +585,31 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 		threadTasks[i] = -1
 	}
 
-	var stateMu sync.Mutex
+	var stateMu, previewMu sync.Mutex
+	var failure error
+	var stopQueue bool
+	snapshot := func() Progress {
+		progress := Progress{Title: album.Artist.Name + " - " + album.Title, Total: totalTracks, Skipped: skipped}
+		sum := skipped * 100
+		for _, track := range trackStates {
+			switch track.Status {
+			case StatusComplete:
+				progress.Completed++
+			case StatusFailed:
+				progress.Failed++
+			case StatusSkipped:
+				progress.Skipped++
+			case StatusDownloading:
+				sum += track.Progress
+				continue
+			default:
+				continue
+			}
+			sum += 100
+		}
+		progress.Percent = sum / totalTracks
+		return progress
+	}
 	numWorkers := e.Concurrency
 	if numWorkers > len(tasks) {
 		numWorkers = len(tasks)
@@ -580,6 +634,12 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 				return
 			case <-ticker.C:
 				stateMu.Lock()
+				if e.OnProgress != nil {
+					progress := snapshot()
+					stateMu.Unlock()
+					e.OnProgress(progress)
+					continue
+				}
 				content := buildDisplayContent(numWorkers, threadTasks, threadProgress, tasks, trackStates, displayWidth)
 				stateMu.Unlock()
 				display.clearAndRender(content)
@@ -596,24 +656,51 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 		go func(workerID int) {
 			defer wg.Done()
 			for taskIdx := range taskChan {
+				if ctx.Err() != nil {
+					return
+				}
 				task := tasks[taskIdx]
 
 				// Update state: downloading
 				stateMu.Lock()
+				if stopQueue {
+					stateMu.Unlock()
+					return
+				}
 				threadTasks[workerID] = taskIdx
 				threadProgress[workerID] = 0
 				trackStates[taskIdx].Status = StatusDownloading
 				trackStates[taskIdx].Progress = 0
 				stateMu.Unlock()
 
-				// Get track URL with fallback qualities
-				urlInfo, _, err := e.Client.GetTrackURLWithFallback(strconv.Itoa(task.Track.ID), quality)
-				if err != nil {
+				failed := func(err error) {
 					stateMu.Lock()
+					if e.OnProgress != nil {
+						failure = errors.Join(failure, err)
+						if errors.Is(err, api.ErrTokenInvalid) || errors.Is(err, api.ErrRateLimited) {
+							stopQueue = true
+						}
+					}
 					trackStates[taskIdx].Status = StatusFailed
 					threadTasks[workerID] = -1
 					stateMu.Unlock()
+				}
+				urlInfo, _, err := e.Client.GetTrackURLWithFallback(strconv.Itoa(task.Track.ID), quality)
+				if err != nil {
+					failed(err)
 					continue
+				}
+				if e.ConfirmPreview != nil && needsPreviewConfirmation(task.Track.Duration, urlInfo.Duration) {
+					previewMu.Lock()
+					approved := ctx.Err() == nil && e.ConfirmPreview(task.Track.Title)
+					previewMu.Unlock()
+					if !approved {
+						stateMu.Lock()
+						trackStates[taskIdx].Status = StatusSkipped
+						threadTasks[workerID] = -1
+						stateMu.Unlock()
+						continue
+					}
 				}
 
 				// Determine actual file extension from server response
@@ -621,18 +708,18 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 				trackPath := filepath.Join(albumDir, task.FileName+ext)
 
 				// Download with progress callback
-				err = e.downloadFileWithProgress(ctx, urlInfo.URL, trackPath, func(percent int) {
+				err = e.downloadFile(ctx, urlInfo.URL, trackPath, func(current, total int64) {
+					if total <= 0 {
+						return
+					}
+					percent := min(100, int(current*100/total))
 					stateMu.Lock()
 					threadProgress[workerID] = percent
 					trackStates[taskIdx].Progress = percent
 					stateMu.Unlock()
 				})
-
 				if err != nil {
-					stateMu.Lock()
-					trackStates[taskIdx].Status = StatusFailed
-					threadTasks[workerID] = -1
-					stateMu.Unlock()
+					failed(err)
 					continue
 				}
 
@@ -661,6 +748,14 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 	close(stopDisplay)
 	<-displayDone
 
+	if e.OnProgress != nil {
+		e.OnProgress(snapshot())
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return failure
+	}
+
 	// Render final status
 	stateMu.Lock()
 	finalContent := buildDisplayContent(numWorkers, threadTasks, threadProgress, tasks, trackStates, displayWidth)
@@ -688,90 +783,50 @@ func (e *Engine) DownloadAlbum(ctx context.Context, albumID string, quality int,
 	return nil
 }
 
-// downloadFileWithProgress downloads a file and reports progress as percentage.
-// Includes retry logic (1 retry) and cleanup of incomplete files on failure.
-func (e *Engine) downloadFileWithProgress(ctx context.Context, url, outputPath string, onProgress func(int)) error {
-	var lastErr error
-
-	// Try up to 2 times (initial + 1 retry)
-	for attempt := 1; attempt <= 2; attempt++ {
-		var contentLength int64 = 0
-
-		resp, err := e.Client.HTTP.R().
-			SetContext(ctx).
-			SetOutputFile(outputPath).
-			SetDownloadCallback(func(info req.DownloadInfo) {
-				if info.Response.ContentLength > 0 {
-					contentLength = info.Response.ContentLength
-					percent := int(float64(info.DownloadedSize) / float64(contentLength) * 100)
-					if percent > 100 {
-						percent = 100
-					}
-					if onProgress != nil {
-						onProgress(percent)
-					}
-				}
-			}).
-			Get(url)
-
-		if err == nil && !resp.IsErrorState() {
-			return nil // Success
-		}
-
-		// Record error
-		if err != nil {
-			lastErr = err
-		} else {
-			lastErr = fmt.Errorf("http error: %s", resp.Status)
-		}
-
-		// If this was the first attempt, remove incomplete file and retry
-		if attempt == 1 {
-			os.Remove(outputPath)               // Cleanup before retry
-			time.Sleep(1000 * time.Millisecond) // Brief pause before retry
-		}
-	}
-
-	// Both attempts failed, ensure cleanup
-	os.Remove(outputPath)
-	return fmt.Errorf("download failed after retry: %w", lastErr)
-}
-
 func (e *Engine) downloadFile(ctx context.Context, url, outputPath string, onProgress ProgressCallback) error {
+	file, err := os.CreateTemp(filepath.Dir(outputPath), ".qobuz-*.part")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if err := file.Close(); err != nil {
+		return err
+	}
 	var lastErr error
-
-	// Try up to 2 times (initial + 1 retry)
-	for attempt := 1; attempt <= 2; attempt++ {
+	for attempt := 0; attempt < 2; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		resp, err := e.Client.HTTP.R().
 			SetContext(ctx).
-			SetOutputFile(outputPath).
+			SetOutputFile(file.Name()).
 			SetDownloadCallback(func(info req.DownloadInfo) {
 				if onProgress != nil {
 					onProgress(info.DownloadedSize, info.Response.ContentLength)
 				}
 			}).
 			Get(url)
-
-		if err == nil && !resp.IsErrorState() {
-			return nil // Success
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-
-		// Record error
-		if err != nil {
-			lastErr = err
-		} else {
+		if err == nil && resp.IsSuccessState() {
+			return os.Rename(file.Name(), outputPath)
+		}
+		lastErr = err
+		if err == nil {
 			lastErr = fmt.Errorf("http error: %s", resp.Status)
+			if resp.StatusCode < 500 {
+				return lastErr
+			}
 		}
-
-		// If this was the first attempt, remove incomplete file and retry
-		if attempt == 1 {
-			os.Remove(outputPath)               // Cleanup before retry
-			time.Sleep(1000 * time.Millisecond) // Brief pause before retry
+		if attempt == 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
 		}
 	}
-
-	// Both attempts failed, ensure cleanup
-	os.Remove(outputPath)
 	return fmt.Errorf("download failed after retry: %w", lastErr)
 }
 
@@ -783,14 +838,14 @@ const (
 
 // downloadCoverOriginal downloads the original quality cover image.
 // Used for saving cover.jpg locally.
-func (e *Engine) downloadCoverOriginal(url string) ([]byte, error) {
+func (e *Engine) downloadCoverOriginal(ctx context.Context, url string) ([]byte, error) {
 	// Try maximum quality (original)
 	maxUrl := strings.Replace(url, "_600.", "_org.", 1)
 
 	// Try CDN proxy first if enabled
 	if e.Client.UseProxy {
 		cdnUrl := strings.Replace(maxUrl, staticQobuzHost, staticCDNProxy, 1)
-		resp, err := e.Client.HTTP.R().Get(cdnUrl)
+		resp, err := e.Client.HTTP.R().SetContext(ctx).Get(cdnUrl)
 		if err == nil && !resp.IsErrorState() {
 			return resp.Bytes(), nil
 		}
@@ -798,13 +853,13 @@ func (e *Engine) downloadCoverOriginal(url string) ([]byte, error) {
 	}
 
 	// Try downloading max quality directly
-	resp, err := e.Client.HTTP.R().Get(maxUrl)
+	resp, err := e.Client.HTTP.R().SetContext(ctx).Get(maxUrl)
 	if err == nil && !resp.IsErrorState() {
 		return resp.Bytes(), nil
 	}
 
 	// Fallback to provided URL if max fails
-	resp, err = e.Client.HTTP.R().Get(url)
+	resp, err = e.Client.HTTP.R().SetContext(ctx).Get(url)
 	if err != nil {
 		return nil, err
 	}
@@ -898,6 +953,13 @@ func resizeImage(img image.Image, maxDim int) image.Image {
 	return dst
 }
 
+func needsPreviewConfirmation(catalog, audio int) bool {
+	if audio <= 0 {
+		return isLikelyPreviewTrack(catalog)
+	}
+	return isLikelyPreviewTrack(audio) && (catalog <= 0 || catalog > audio+2)
+}
+
 // DownloadTrack downloads a track by ID to a local file.
 func (e *Engine) DownloadTrack(ctx context.Context, trackID string, quality int, outputDir string, onProgress ProgressCallback) error {
 	// 1. Fetch Track Metadata first
@@ -906,17 +968,21 @@ func (e *Engine) DownloadTrack(ctx context.Context, trackID string, quality int,
 		return fmt.Errorf("failed to get track metadata: %w", err)
 	}
 
-	if isLikelyPreviewTrack(track.Duration) {
-		fmt.Printf("\n[%s] appears to be a 30s preview.\n", track.Title)
-		if !confirmContinuePreview(track.Title) {
-			return fmt.Errorf("preview download cancelled by user")
-		}
+	if e.OnProgress != nil {
+		e.OnProgress(Progress{Title: track.Performer.Name + " - " + track.Title, Total: 1})
+	}
+	if e.ConfirmPreview == nil && isLikelyPreviewTrack(track.Duration) && !confirmContinuePreview(track.Title) {
+		return ErrPreviewSkipped
 	}
 
 	// 2. Fetch Track URL (with fallback)
 	info, _, err := e.Client.GetTrackURLWithFallback(trackID, quality)
 	if err != nil {
 		return fmt.Errorf("failed to get track URL: %w", err)
+	}
+
+	if e.ConfirmPreview != nil && needsPreviewConfirmation(track.Duration, info.Duration) && !e.ConfirmPreview(track.Title) {
+		return ErrPreviewSkipped
 	}
 
 	// 3. Prepare Directory & Filename
@@ -938,7 +1004,7 @@ func (e *Engine) DownloadTrack(ctx context.Context, trackID string, quality int,
 	// Download original quality and optimize for embedding
 	var coverDataEmbed []byte
 	if track.Album != nil && track.Album.Image.Large != "" {
-		coverData, err := e.downloadCoverOriginal(track.Album.Image.Large)
+		coverData, err := e.downloadCoverOriginal(ctx, track.Album.Image.Large)
 		if err == nil {
 			coverDataEmbed = optimizeCoverForEmbed(coverData)
 		}
@@ -956,7 +1022,9 @@ func (e *Engine) DownloadTrack(ctx context.Context, trackID string, quality int,
 	err = e.Tagger.WriteTags(outputPath, track, track.Album, coverDataEmbed)
 	if err != nil {
 		// Just warn, don't fail download
-		fmt.Printf("Warning: Failed to tag file: %v\n", err)
+		if e.OnProgress == nil {
+			fmt.Printf("Warning: Failed to tag file: %v\n", err)
+		}
 	}
 
 	return nil

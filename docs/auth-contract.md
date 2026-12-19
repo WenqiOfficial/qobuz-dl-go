@@ -54,6 +54,29 @@ and `last_bundle_sha256`. An absent account file or one that already has no
 user data requires no write. `logout --nosave` returns an error. Both `status`
 and `logout` skip update checks.
 
+## Browser authorization
+
+`login --oauth` and the terminal login menu share `Manager.PrepareOAuth`.
+The caller selects a registered app. A saved secret is usable only for an
+explicitly matching App ID. This path never discovers an OAuth key from the
+player. It does not silently use the previous token or submit a password.
+
+The system browser opens Qobuz `signin/oauth` with `ext_app_id`, `redirect_url`,
+a random state and an S256 challenge. A short-lived IPv4 loopback listener
+accepts a single GET with `code` or `code_autorisation`. A dynamic callback binds
+the session through its random path. Fixed paths require the same state in
+the response. Any supplied state must match. Cancellation closes the listener.
+
+The client posts the code, verifier, App ID and optional exchange key to
+`oauth/callback` directly, without redirects or retries. Only the returned
+`token` or `user_auth_token` goes through normal `user/login` validation.
+The validated token, identity and App ID binding follow the same storage
+rules as explicit token login. Authorization codes, verifiers and exchange
+keys stay out of account storage and diagnostic output.
+
+Live testing still needs a registered app to verify callback support,
+form exchange, and whether the provider enforces PKCE.
+
 ## Secret validation
 
 Secret validation sends a signed `track/getFileUrl` request for a known track.

@@ -51,6 +51,8 @@ type dialog struct {
 	selected    int
 	field       *editor
 	waiting     bool
+	cancel      context.CancelFunc
+	deadline    time.Time
 }
 
 type editor struct {
@@ -229,6 +231,9 @@ func (ui *app) push(target page) *view {
 
 func (ui *app) back() {
 	if ui.popup != nil {
+		if cancel := ui.popup.cancel; cancel != nil {
+			cancel()
+		}
 		ui.popup = nil
 		return
 	}
@@ -262,6 +267,9 @@ func (ui *app) quit() {
 	if ui.installing {
 		ui.notify("更新安装中")
 		return
+	}
+	if ui.popup != nil && ui.popup.cancel != nil {
+		ui.back()
 	}
 	pending := ui.pending()
 	if pending == nil {

@@ -3,6 +3,7 @@ package auth
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,7 @@ type Dependencies struct {
 	SaveAccount           func(*config.Account) error
 	FetchSecretCandidates func(proxyURL string, useProxySite bool, observeBundle func(string)) (string, []api.SecretCandidate, error)
 	NewClient             func(appID, appSecret string) (*api.Client, error)
+	OpenBrowser           func(string) error
 	Sleep                 func(time.Duration)
 }
 
@@ -97,6 +99,9 @@ func NewManagerWithDependencies(options Options, deps Dependencies) *Manager {
 	}
 	if deps.NewClient == nil {
 		deps.NewClient = defaults.NewClient
+	}
+	if deps.OpenBrowser == nil {
+		deps.OpenBrowser = openBrowser
 	}
 	if deps.Sleep == nil {
 		deps.Sleep = defaults.Sleep
@@ -153,16 +158,27 @@ func (m *Manager) LoadAccount() error {
 
 // Prepare runs the full credential, token, and login sequence.
 func (m *Manager) Prepare() (*api.Client, *config.Account, error) {
+	return m.prepare(context.Background(), nil)
+}
+
+func (m *Manager) prepare(ctx context.Context, browser *oauthConfig) (*api.Client, *config.Account, error) {
 	if err := m.validateOptions(); err != nil {
 		return nil, nil, err
 	}
 	if err := m.loadAccount(); err != nil {
 		return nil, nil, fmt.Errorf("load account %s: %w", config.GetAccountPath(), err)
 	}
-	if _, err := m.prepareAppCredentials(); err != nil {
+	if _, err := m.prepareAppCredentials(ctx); err != nil {
 		return nil, nil, err
 	}
-	if err := m.ensureUserAuthentication(); err != nil {
+	if browser != nil {
+		if err := m.loginWithBrowser(ctx, *browser); err != nil {
+			return nil, nil, err
+		}
+	} else if err := m.ensureUserAuthentication(); err != nil {
+		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 	m.syncAccountCredentials()
@@ -198,7 +214,7 @@ func (m *Manager) PrepareDiagnostics() (*api.Client, *config.Account, error) {
 	if err := m.loadAccount(); err != nil {
 		return nil, nil, fmt.Errorf("load account %s: %w", config.GetAccountPath(), err)
 	}
-	if _, err := m.prepareAppCredentials(); err != nil {
+	if _, err := m.prepareAppCredentials(context.Background()); err != nil {
 		return nil, nil, err
 	}
 	return m.client, m.account, nil
@@ -252,7 +268,7 @@ func (m *Manager) loadAccount() error {
 	return nil
 }
 
-func (m *Manager) prepareAppCredentials() (*api.Client, error) {
+func (m *Manager) prepareAppCredentials(ctx context.Context) (*api.Client, error) {
 	m.observedBundleSHA256 = ""
 	appID := strings.TrimSpace(m.options.AppID)
 	appSecret := strings.TrimSpace(m.options.AppSecret)
@@ -278,7 +294,10 @@ func (m *Manager) prepareAppCredentials() (*api.Client, error) {
 	m.client = client
 	m.state = StateAppCredentials
 
-	status, validationErr := m.validateSecretWithRetry(client)
+	status, validationErr := m.validateSecretWithRetry(ctx, client)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if status == api.SecretStatusValid {
 		m.state = StateSecretValid
 		return client, nil
@@ -333,7 +352,8 @@ func (m *Manager) refreshAppCredentials(pinnedAppID string) (*api.Client, error)
 	return client, nil
 }
 
-func (m *Manager) validateSecretWithRetry(client *api.Client) (api.SecretStatus, error) {
+func (m *Manager) validateSecretWithRetry(ctx context.Context, client *api.Client) (api.SecretStatus, error) {
+	client = client.WithContext(ctx)
 	status, err := client.ValidateSecretDetailed()
 	if status != api.SecretStatusUnknown {
 		return status, err
@@ -346,7 +366,15 @@ func (m *Manager) validateSecretWithRetry(client *api.Client) (api.SecretStatus,
 			return status, err
 		}
 	}
-	m.deps.Sleep(delay)
+	if ctx.Done() == nil {
+		m.deps.Sleep(delay)
+	} else {
+		select {
+		case <-ctx.Done():
+			return api.SecretStatusUnknown, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
 	return client.ValidateSecretDetailed()
 }
 

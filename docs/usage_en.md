@@ -8,7 +8,7 @@ Run `qobuz-dl-go` or `qobuz-dl-go tui` in an interactive terminal. The menus use
 
 Press `/` to search and Tab to switch between albums, tracks and artists. Select a track or album, then press Enter to queue it. Wide terminals show a queue on the right. Press `F2` to manage tasks, cancel or retry a download, or answer a pending preview prompt. Downloads run inside the app. Quitting with unfinished tasks prompts for confirmation.
 
-The home screen reads the local account. Search and download check your session as needed. After email or token sign-in, choose whether to remember the account. Use `tui --nosave` for a temporary session. The account page can also validate the app credentials and any existing token online.
+The home screen reads the local account. Search and download check your session as needed. After browser, email or token sign-in, choose whether to remember the account. Use `tui --nosave` for a temporary session. The account page can also validate the app credentials and any existing token online.
 
 ## 1. Basic Download
 
@@ -43,6 +43,18 @@ Passing `--email` always starts a fresh password login, even for the same email.
 `status` reads the local account offline. It reports a saved token, an email and password available for sign-in, or a signed-out state. Run `auth doctor` to check whether Qobuz still accepts the token.
 
 `logout` clears the local email, password, user ID, token, and its issuing app binding. It preserves the App ID, App Secret, and saved player script fingerprint. Repeating `logout` succeeds without writing. `logout --nosave` returns an error because signing out requires a local write. Both `status` and `logout` skip update checks.
+
+### Browser sign-in (OAuth)
+
+Use a registered Qobuz app that allows loopback callbacks. In the TUI, choose 账户 → 登录 → 浏览器登录 and enter your App ID and App Secret. If the matching secret is already saved, enter just the App ID. Signing in resumes the pending search or download.
+
+For the CLI, set `QOBUZ_OAUTH_APP_ID` and `QOBUZ_OAUTH_APP_SECRET`, then run `qobuz-dl-go login --oauth`. Explicit `--app-id` and `--app-secret` take precedence. Omit `--email`, `--password` and `--token`. Add `--nosave` for a temporary check.
+
+- The default callback is `http://127.0.0.1:<ephemeral-port>/oauth/callback/<random-value>`. For a fixed registration, set `QOBUZ_OAUTH_REDIRECT_URL` to the registered address, for example `http://127.0.0.1:8765/oauth/callback`. A fixed callback requires the provider to echo `state`.
+- If your app has a separate exchange key, set `QOBUZ_OAUTH_PRIVATE_KEY`. The app submits the code and key once directly to Qobuz, respecting `--proxy`. Token validation and ordinary API requests use the built-in reverse proxy by default. Use `--noproxy` to disable it.
+- Complete authorization in the default browser on the same computer within five minutes. Press Esc in the TUI or Ctrl+C in the CLI to cancel. Failure or cancellation leaves the saved account intact.
+
+Local fixtures cover this flow. Live compatibility depends on the app registration and Qobuz authorization service.
 
 ## 3. Download Quality
 

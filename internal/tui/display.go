@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/gdamore/tcell/v2"
@@ -485,7 +486,12 @@ func (ui *app) overlay(width, height int) {
 	ui.bind(left+box-6, top+1, 6, 1, ui.back)
 	line := top + 3
 	if popup.waiting {
-		ui.text(left+2, line, box-4, ui.spinner()+"  "+ui.route(), paint(teal, tile))
+		status := ui.route()
+		if !popup.deadline.IsZero() {
+			seconds := max(0, int(time.Until(popup.deadline).Round(time.Second)/time.Second))
+			status = fmt.Sprintf("%d:%02d  ·  Esc 取消", seconds/60, seconds%60)
+		}
+		ui.text(left+2, line, box-4, ui.spinner()+"  "+status, paint(teal, tile))
 		return
 	}
 	if field := popup.field; field != nil {

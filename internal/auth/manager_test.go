@@ -1,10 +1,12 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -65,12 +67,68 @@ func newTestEnv(t *testing.T, handler http.HandlerFunc, account *config.Account,
 			client := api.NewClient(appID, appSecret)
 			client.SetUseProxy(false)
 			client.HTTP.SetBaseURL(server.URL)
+			client.SetDirectBaseURL(server.URL)
 			return client, nil
 		},
 		Sleep: func(time.Duration) {},
 	}
 	env.Manager = NewManagerWithDependencies(options, deps)
 	return env
+}
+
+func TestBrowserLogin(t *testing.T) {
+	t.Setenv("QOBUZ_OAUTH_REDIRECT_URL", "")
+	t.Setenv("QOBUZ_OAUTH_PRIVATE_KEY", "test-key")
+	account := &config.Account{UserID: 2, UserToken: "old", Password: "old-password"}
+	env := newTestEnv(t, func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/track/getFileUrl":
+			writer.WriteHeader(http.StatusUnauthorized)
+		case "/oauth/callback":
+			if request.URL.RawQuery != "" || request.PostFormValue("code") != "sample+code" ||
+				request.PostFormValue("private_key") != "test-key" || request.PostFormValue("code_verifier") == "" {
+				t.Error("invalid exchange form")
+			}
+			io.WriteString(writer, `{"token":"new"}`)
+		case "/user/login":
+			if request.URL.Query().Get("user_auth_token") != "new" {
+				t.Error("expected only the newly issued token")
+			}
+			io.WriteString(writer, `{"user_auth_token":"validated","user":{"id":3}}`)
+		default:
+			http.NotFound(writer, request)
+		}
+	}, account, Options{AppID: "test-app", AppSecret: "test-secret", Save: true})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	env.Manager.deps.OpenBrowser = func(raw string) error {
+		page, err := url.Parse(raw)
+		if err != nil || page.Host != "www.qobuz.com" || page.Query().Get("ext_app_id") != "test-app" ||
+			page.Query().Get("code_challenge") == "" || strings.Contains(raw, "test-key") {
+			return errors.New("invalid browser request")
+		}
+		callback := page.Query().Get("redirect_url")
+		for _, state := range []string{"mismatch", page.Query().Get("state")} {
+			response, err := http.Get(callback + "?code_autorisation=sample%2Bcode&state=" + state)
+			if err != nil {
+				return err
+			}
+			response.Body.Close()
+			if state == "mismatch" && response.StatusCode != http.StatusBadRequest {
+				t.Error("accepted wrong state")
+			}
+		}
+		return nil
+	}
+	client, user, err := env.Manager.PrepareOAuth(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.UserID != 3 || user.Password != "" || user.TokenAppID != "test-app" || client.UserToken != "validated" ||
+		env.Saves.Load() != 1 || env.Fetches.Load() != 0 {
+		t.Fatal("browser sign-in did not isolate the new account")
+	}
 }
 
 func TestPrepareDiagnosticsTreatsUnauthorizedAsValidSecret(t *testing.T) {

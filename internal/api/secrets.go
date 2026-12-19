@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -85,7 +84,6 @@ func fetchPlayerCredentialsFromHosts(client *req.Client, proxySite, directSite s
 		if err == nil || errors.Is(err, ErrRateLimited) {
 			return appID, secrets, privateKey, err
 		}
-		fmt.Fprintln(os.Stderr, "CDN proxy failed for secrets, falling back to direct...")
 	}
 
 	return fetchSecretCandidatesFromHost(client, directSite, observeBundle)
@@ -212,7 +210,6 @@ func fetchSecretCandidatesFromHost(client *req.Client, baseURL string, observeBu
 
 		decodedBytes, err := base64.StdEncoding.DecodeString(toDecode)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Base64 decode failed for %s: %v\n", timezone, err)
 			continue
 		}
 

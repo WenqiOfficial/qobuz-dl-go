@@ -18,6 +18,8 @@ const (
 
 // Config holds application-level settings.
 type Config struct {
+	Threads int    `json:"threads,omitempty"`
+	NoCDN   bool   `json:"nocdn,omitempty"`
 	Output  string `json:"output"`   // Default output directory
 	Proxy   string `json:"proxy"`    // Proxy URL (http/https/socks5)
 	Quality int    `json:"quality"`  // Audio quality: 5=MP3, 6=FLAC 16bit, 7=FLAC 24bit, 27=Hi-Res
@@ -79,6 +81,31 @@ func LoadConfig() (*Config, error) {
 	return &cfg, nil
 }
 
+func SavePreferences(settings Config) error {
+	path := GetConfigPath()
+	fields := make(map[string]json.RawMessage)
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return err
+		}
+		if fields == nil {
+			return fmt.Errorf("expected a configuration object")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	fields["output"], _ = json.Marshal(settings.Output)
+	fields["quality"], _ = json.Marshal(settings.Quality)
+	fields["threads"], _ = json.Marshal(settings.Threads)
+	fields["nocdn"], _ = json.Marshal(settings.NoCDN)
+	data, err = json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return err
+	}
+	return replaceFile(path, data)
+}
+
 // LoadAccount loads saved account credentials from disk.
 // Returns an empty Account if the file doesn't exist.
 func LoadAccount() (*Account, error) {
@@ -102,7 +129,11 @@ func saveAccount(path string, acc *Account) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".account-*.tmp")
+	return replaceFile(path, data)
+}
+
+func replaceFile(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), "."+strings.TrimSuffix(filepath.Base(path), ".json")+"-*.tmp")
 	if err != nil {
 		return err
 	}

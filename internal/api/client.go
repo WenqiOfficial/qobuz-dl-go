@@ -3,13 +3,13 @@
 package api
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +27,7 @@ const (
 // Client is the Qobuz API client that handles all API requests.
 // It manages authentication state and request signing.
 type Client struct {
+	ctx         context.Context
 	HTTP        *req.Client // HTTP client with configured defaults
 	AppID       string      // Application ID obtained from Qobuz web player
 	AppSecret   string      // Application secret for request signing
@@ -115,6 +116,16 @@ func (c *Client) SetUserToken(token string) {
 	c.HTTP.SetCommonHeader("X-User-Auth-Token", token)
 }
 
+func (c *Client) WithContext(ctx context.Context) *Client {
+	scoped := *c
+	scoped.ctx = ctx
+	return &scoped
+}
+
+func (c *Client) request() *req.Request {
+	return c.HTTP.R().SetContext(c.ctx)
+}
+
 // Login performs the user login and stores the UserAuthToken.
 // If UseProxy is true, tries proxy first then falls back to direct.
 func (c *Client) Login(email, password string) (*LoginResponse, error) {
@@ -154,14 +165,13 @@ func (c *Client) loginInternal(email, password string) (*LoginResponse, error) {
 func (c *Client) loginWithParams(params map[string]string) (*LoginResponse, error) {
 	result, err := c.loginAtBase(params, "")
 	if err != nil && c.UseProxy && c.currentBase == BaseURLProxy && isTransportOrServerError(err) {
-		fmt.Fprintln(os.Stderr, "Proxy failed, trying direct API for this login request...")
 		return c.loginAtBase(params, c.directBase)
 	}
 	return result, err
 }
 
 func (c *Client) loginAtBase(params map[string]string, baseURL string) (*LoginResponse, error) {
-	request := c.HTTP.R().SetQueryParams(params)
+	request := c.request().SetQueryParams(params)
 	endpoint := "user/login"
 	if baseURL != "" {
 		endpoint = strings.TrimRight(baseURL, "/") + "/user/login"
@@ -272,7 +282,7 @@ func (c *Client) GetTrackURL(trackID string, formatID int) (*TrackURLResponse, e
 	}
 
 	var result TrackURLResponse
-	resp, err := c.HTTP.R().
+	resp, err := c.request().
 		SetQueryParams(params).
 		SetSuccessResult(&result).
 		Get("track/getFileUrl")
@@ -336,7 +346,7 @@ func (c *Client) GetTrackURLWithFallback(trackID string, requestedFormatID int) 
 // GetTrack retrieves metadata for a single track by its ID.
 func (c *Client) GetTrack(trackID string) (*TrackMetadata, error) {
 	var result TrackMetadata
-	resp, err := c.HTTP.R().
+	resp, err := c.request().
 		SetQueryParam("track_id", trackID).
 		SetSuccessResult(&result).
 		Get("track/get")
@@ -351,7 +361,7 @@ func (c *Client) GetTrack(trackID string) (*TrackMetadata, error) {
 // GetAlbum retrieves metadata for an album by its ID, including all tracks.
 func (c *Client) GetAlbum(albumID string) (*AlbumMetadata, error) {
 	var result AlbumMetadata
-	resp, err := c.HTTP.R().
+	resp, err := c.request().
 		SetQueryParam("album_id", albumID).
 		SetSuccessResult(&result).
 		Get("album/get")
@@ -366,7 +376,7 @@ func (c *Client) GetAlbum(albumID string) (*AlbumMetadata, error) {
 // SearchAlbums searches for albums matching the given query.
 func (c *Client) SearchAlbums(query string, limit int) (*SearchAlbumsResponse, error) {
 	var result SearchAlbumsResponse
-	resp, err := c.HTTP.R().
+	resp, err := c.request().
 		SetQueryParams(map[string]string{
 			"query": query,
 			"limit": strconv.Itoa(limit),
@@ -383,7 +393,7 @@ func (c *Client) SearchAlbums(query string, limit int) (*SearchAlbumsResponse, e
 // SearchTracks searches for tracks matching the given query.
 func (c *Client) SearchTracks(query string, limit int) (*SearchTracksResponse, error) {
 	var result SearchTracksResponse
-	resp, err := c.HTTP.R().
+	resp, err := c.request().
 		SetQueryParams(map[string]string{
 			"query": query,
 			"limit": strconv.Itoa(limit),
@@ -400,7 +410,7 @@ func (c *Client) SearchTracks(query string, limit int) (*SearchTracksResponse, e
 // SearchArtists searches for artists matching the given query.
 func (c *Client) SearchArtists(query string, limit int) (*SearchArtistsResponse, error) {
 	var result SearchArtistsResponse
-	resp, err := c.HTTP.R().
+	resp, err := c.request().
 		SetQueryParams(map[string]string{
 			"query": query,
 			"limit": strconv.Itoa(limit),
@@ -417,7 +427,7 @@ func (c *Client) SearchArtists(query string, limit int) (*SearchArtistsResponse,
 // GetArtistAlbums retrieves an artist's albums by artist ID.
 func (c *Client) GetArtistAlbums(artistID string, limit, offset int) (*ArtistAlbumsResponse, error) {
 	var result ArtistAlbumsResponse
-	resp, err := c.HTTP.R().
+	resp, err := c.request().
 		SetQueryParams(map[string]string{
 			"artist_id": artistID,
 			"extra":     "albums",

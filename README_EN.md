@@ -10,7 +10,7 @@
 
 🚀 **Qobuz-DL Go** is a high-performance Qobuz music downloader rewritten in Go. It aims to provide faster download speeds, easier deployment, and more powerful features than the original Python version.
 
-This project supports CLI (Command Line Interface) mode and has Web service mode planned (WIP).
+Run `qobuz-dl-go` in a terminal to open the full-screen interface. Press `/` to search, `F2` to manage background downloads, and `Esc` to go back. You can also run individual commands or start the web service.
 
 ## ✨ Features
 
@@ -80,7 +80,7 @@ Quick Start:
 The program generates the following files in the same directory:
 
 *   `account.json` stores account details and locally obfuscates passwords, tokens, and app secrets. `login --nosave` keeps credentials for the current process only.
-*   `config.json`: (Planned) For storing default download path, quality preferences, and other global settings.
+*   `config.json` stores the terminal interface's download directory, quality, concurrency and connection preferences.
 
 ## ⚠️ Disclaimer
 

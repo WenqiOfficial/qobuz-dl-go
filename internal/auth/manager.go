@@ -21,6 +21,8 @@ const (
 	maxSecretValidationRetryDelay = 5 * time.Second
 )
 
+var ErrLoginRequired = errors.New("authentication required: provide --token or --email/--password")
+
 // State describes the furthest authentication stage reached by a Manager.
 type State string
 
@@ -165,16 +167,27 @@ func (m *Manager) Prepare() (*api.Client, *config.Account, error) {
 	}
 	m.syncAccountCredentials()
 	if m.options.Save {
-		account := *m.account
-		if m.observedBundleSHA256 != "" {
-			account.LastBundleSHA256 = m.observedBundleSHA256
-		}
-		if err := m.deps.SaveAccount(&account); err != nil {
+		if err := m.SavePrepared(); err != nil {
 			return nil, nil, fmt.Errorf("save account credentials: %w", err)
 		}
-		m.account.LastBundleSHA256 = account.LastBundleSHA256
 	}
 	return m.client, m.account, nil
+}
+
+func (m *Manager) SavePrepared() error {
+	if m.account == nil || m.client == nil ||
+		(m.state != StateAuthenticated && m.state != StateTokenValid && m.state != StateUnauthenticated) {
+		return ErrLoginRequired
+	}
+	account := *m.account
+	if m.observedBundleSHA256 != "" {
+		account.LastBundleSHA256 = m.observedBundleSHA256
+	}
+	if err := m.deps.SaveAccount(&account); err != nil {
+		return err
+	}
+	m.account.LastBundleSHA256 = account.LastBundleSHA256
+	return nil
 }
 
 // PrepareDiagnostics prepares app credentials without logging in or saving.
@@ -428,7 +441,7 @@ func (m *Manager) resolveLoginCredentials() (string, string) {
 func (m *Manager) loginWithPassword(email, password string) (*api.LoginResponse, error) {
 	if email == "" || password == "" {
 		if !m.options.AllowPrompt {
-			return nil, fmt.Errorf("authentication required: provide --token or --email/--password")
+			return nil, ErrLoginRequired
 		}
 		var promptErr error
 		email, password, promptErr = m.promptCredentials(email, password)
@@ -437,7 +450,7 @@ func (m *Manager) loginWithPassword(email, password string) (*api.LoginResponse,
 		}
 	}
 	if email == "" || password == "" {
-		return nil, fmt.Errorf("authentication required: provide --token or --email/--password")
+		return nil, ErrLoginRequired
 	}
 
 	m.print("Logging in...")

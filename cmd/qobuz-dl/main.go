@@ -7,14 +7,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/api"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/engine"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/server"
+	"github.com/WenqiOfficial/qobuz-dl-go/internal/tui"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/updater"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/version"
 )
@@ -37,6 +40,7 @@ var (
 )
 
 func main() {
+	cobra.MousetrapHelpText = ""
 	// Clean up leftover backup from previous update
 	cleanupOldBinary()
 	if err := executeCLI(newRootCommand()); err != nil {
@@ -51,7 +55,7 @@ func executeCLI(root *cobra.Command) error {
 		return err
 	}
 	switch executed.Name() {
-	case "login", "logout", "status":
+	case "login", "logout", "status", "tui", root.Name():
 		return nil
 	}
 	if jsonOutput, _ := executed.Flags().GetBool("json"); !jsonOutput {
@@ -60,12 +64,39 @@ func executeCLI(root *cobra.Command) error {
 	return nil
 }
 
+func interactiveTerminal(cmd *cobra.Command) bool {
+	input, inputOK := cmd.InOrStdin().(*os.File)
+	output, outputOK := cmd.OutOrStdout().(*os.File)
+	return inputOK && outputOK && (runtime.GOOS == "windows" || os.Getenv("TERM") != "dumb") &&
+		term.IsTerminal(int(input.Fd())) && term.IsTerminal(int(output.Fd()))
+}
+
+func openTerminal(cmd *cobra.Command, _ []string) error {
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if !interactiveTerminal(cmd) {
+		if cmd.HasParent() {
+			return fmt.Errorf("tui requires an interactive terminal")
+		}
+		return cmd.Help()
+	}
+	options := authOptions(false, true)
+	if cmd.Flags().Changed("email") && strings.TrimSpace(options.Email) == "" {
+		return fmt.Errorf("--email requires an email address")
+	}
+	if cmd.Flags().Changed("token") && strings.TrimSpace(options.Token) == "" {
+		return fmt.Errorf("--token requires a token")
+	}
+	return tui.Run(options)
+}
+
 func newRootCommand() *cobra.Command {
 	var rootCmd = &cobra.Command{
 		Use:     "qobuz-dl-go",
 		Short:   "A high performance Qobuz music downloader",
-		Long:    `A Go implementation of the Qobuz downloader with dual-mode support (CLI & Web).`,
+		Long:    "Launch the interactive music downloader or run a command.",
 		Version: version.Short(),
+		Args:    cobra.NoArgs,
+		RunE:    openTerminal,
 	}
 
 	// Custom version template
@@ -258,6 +289,10 @@ Generated files:
 		},
 	}
 
+	rootCmd.AddCommand(&cobra.Command{
+		Use: "tui", Short: "Open the interactive terminal interface",
+		Args: cobra.NoArgs, RunE: openTerminal,
+	})
 	rootCmd.AddCommand(dlCmd)
 	rootCmd.AddCommand(searchCmd(dlCmd))
 	rootCmd.AddCommand(serveCmd)

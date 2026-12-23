@@ -304,12 +304,18 @@ func TestPrepareDoesNotReplaceExplicitInvalidSecret(t *testing.T) {
 func TestPrepareExplicitEmailForcesPasswordLogin(t *testing.T) {
 	var tokenValidations, passwordLogins atomic.Int32
 	env := newTestEnv(t, func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("X-App-Id") != "new-app" {
+			t.Error("request did not use the selected app")
+		}
 		writer.Header().Set("Content-Type", "application/json")
 		switch request.URL.Path {
 		case "/track/getFileUrl":
 			writer.WriteHeader(http.StatusUnauthorized)
 			_, _ = writer.Write([]byte(`{"message":"User authentication is required"}`))
 		case "/user/login":
+			if request.URL.Query().Get("app_id") != "new-app" {
+				t.Error("login did not use the selected app")
+			}
 			if request.Header.Get("X-User-Auth-Token") != "" || request.URL.Query().Has("user_auth_token") {
 				tokenValidations.Add(1)
 				writer.WriteHeader(http.StatusUnauthorized)
@@ -332,6 +338,8 @@ func TestPrepareExplicitEmailForcesPasswordLogin(t *testing.T) {
 	}, Options{
 		Email:            "new@example.com",
 		Password:         "new-password",
+		AppID:            "new-app",
+		AppSecret:        "new-secret",
 		DisableProxySite: true,
 		Quiet:            true,
 		Save:             true,
@@ -347,8 +355,75 @@ func TestPrepareExplicitEmailForcesPasswordLogin(t *testing.T) {
 	if client.UserToken != "fresh-token" || account.Email != "new@example.com" || account.Password != "new-password" {
 		t.Fatalf("client token = %q, account = %+v", client.UserToken, account)
 	}
+	if account.AppID != "new-app" || account.TokenAppID != "new-app" ||
+		account.AppSecret != "new-secret" || account.TokenAppSecret != "new-secret" {
+		t.Fatal("session was not bound to the chosen app")
+	}
 	if env.Manager.State() != StateAuthenticated || env.Saves.Load() != 1 {
 		t.Fatalf("state/saves = %q/%d", env.Manager.State(), env.Saves.Load())
+	}
+}
+
+func TestPendingAppLoginChecksBeforeAdoptingSession(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reject bool
+		token  string
+	}{
+		{name: "email"},
+		{name: "token", token: "provided"},
+		{name: "rejected secret", reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &config.Account{Email: "old@example.com", UserToken: "old", TokenAppID: "working", AppID: "working",
+				PendingAppID: "candidate", PendingAppSecret: "candidate-secret"}
+			options := Options{AppID: "candidate", AppSecret: "candidate-secret", Save: true, Token: tc.token}
+			if options.Token == "" {
+				options.Email, options.Password = "new@example.com", "password"
+			}
+			var checks atomic.Int32
+			env := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Header.Get("X-App-Id") != "candidate" {
+					t.Error("selected app missing")
+				}
+				switch r.URL.Path {
+				case "/user/login":
+					if r.Header.Get("X-User-Auth-Token") != tc.token {
+						t.Error("login inherited an unrelated session")
+					}
+					_, _ = w.Write([]byte(`{"user_auth_token":"fresh","user":{"id":42}}`))
+				case "/track/getFileUrl":
+					checks.Add(1)
+					if r.Header.Get("X-User-Auth-Token") != "fresh" {
+						t.Error("app check did not use the new session")
+					}
+					if tc.reject {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"message":"Invalid Request Signature"}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"url":"https://example.com/audio"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}, account, options)
+			_, _, err := env.Manager.Prepare()
+			if checks.Load() != 1 || env.Fetches.Load() != 0 {
+				t.Fatal("expected exactly one check of the submitted app")
+			}
+			if tc.reject {
+				if !errors.Is(err, api.ErrInvalidSecret) || env.Manager.SavePrepared() == nil || env.Saves.Load() != 0 ||
+					account.UserToken != "old" || account.TokenAppID != "working" || account.PendingAppID != "candidate" {
+					t.Fatal("failed app check changed the saved session")
+				}
+				return
+			}
+			if err != nil || env.Saves.Load() != 1 || account.UserToken != "fresh" || account.TokenAppID != "candidate" ||
+				account.PendingAppID != "" || account.PendingAppSecret != "" {
+				t.Fatalf("verified session not adopted: %v", err)
+			}
+		})
 	}
 }
 
@@ -359,6 +434,9 @@ func TestPrepareExpiredTokenUsesSavedPasswordWithoutRefreshingSecret(t *testing.
 		switch request.URL.Path {
 		case "/track/getFileUrl":
 			trackRequests.Add(1)
+			if request.Header.Get("X-User-Auth-Token") != "expired-token" {
+				t.Error("restoring the same bound app should check it with its saved session")
+			}
 			writer.WriteHeader(http.StatusUnauthorized)
 			_, _ = writer.Write([]byte(`{"message":"User authentication is required"}`))
 		case "/user/login":

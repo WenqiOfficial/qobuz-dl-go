@@ -10,21 +10,23 @@ import (
 
 func TestAccountObfuscationRoundTrip(t *testing.T) {
 	original := &Account{
-		Email:          "user@example.com",
-		Password:       "p@ssw0rd 密码",
-		UserToken:      "user-token",
-		TokenAppID:     "123456789",
-		TokenAppSecret: "token-app-secret",
-		AppID:          "123456789",
-		AppSecret:      "app-secret",
-		UserID:         42,
+		Email:            "user@example.com",
+		Password:         "p@ssw0rd 密码",
+		UserToken:        "user-token",
+		TokenAppID:       "123456789",
+		TokenAppSecret:   "token-app-secret",
+		AppID:            "123456789",
+		AppSecret:        "app-secret",
+		PendingAppID:     "other-app",
+		PendingAppSecret: "pending-secret",
+		UserID:           42,
 	}
 
 	data, err := marshalAccount(original)
 	if err != nil {
 		t.Fatalf("marshal account: %v", err)
 	}
-	for _, plaintext := range []string{original.Password, original.UserToken, original.AppSecret, original.TokenAppSecret} {
+	for _, plaintext := range []string{original.Password, original.UserToken, original.AppSecret, original.TokenAppSecret, original.PendingAppSecret} {
 		if strings.Contains(string(data), plaintext) {
 			t.Fatalf("stored account contains plaintext credential %q", plaintext)
 		}
@@ -34,7 +36,7 @@ func TestAccountObfuscationRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(data, &stored); err != nil {
 		t.Fatalf("decode stored JSON: %v", err)
 	}
-	for _, field := range []string{"password", "user_auth_token", "app_secret", "token_app_secret"} {
+	for _, field := range []string{"password", "user_auth_token", "app_secret", "token_app_secret", "pending_app_secret"} {
 		value, ok := stored[field].(string)
 		if !ok || !strings.HasPrefix(value, obfuscationPrefix) {
 			t.Fatalf("stored field %q is not obfuscated: %v", field, stored[field])
@@ -48,6 +50,7 @@ func TestAccountObfuscationRoundTrip(t *testing.T) {
 	if loaded.Email != original.Email || loaded.Password != original.Password ||
 		loaded.UserToken != original.UserToken || loaded.AppID != original.AppID ||
 		loaded.AppSecret != original.AppSecret || loaded.UserID != original.UserID ||
+		loaded.PendingAppID != original.PendingAppID || loaded.PendingAppSecret != original.PendingAppSecret ||
 		loaded.TokenAppID != original.TokenAppID || loaded.TokenAppSecret != original.TokenAppSecret {
 		t.Fatalf("round trip mismatch: got %+v, want %+v", loaded, original)
 	}

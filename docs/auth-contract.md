@@ -92,6 +92,19 @@ checking the original token before accepting the new binding. With a pending
 can be saved while signed out. The connection check displays its results
 without adopting the prepared client or saving the account.
 
+If a custom app check fails, the user can explicitly keep the submitted App ID
+and optional secret in `pending_app_id` and `pending_app_secret`. The pending
+secret uses the same obfuscation as the active secret. This action preserves
+the current credentials and token binding. Temporary sessions keep this draft
+in memory. The TUI offers it on the next email or token form unless startup
+flags specify an app.
+
+An explicit email or token login with the exact complete pending pair checks
+the app signature after obtaining a session. A failed check discards the new
+session. Restoring a verified session can send its saved token on the app check
+only when both the App ID and secret match the recorded issuing pair.
+Background restores never select a draft.
+
 ## Secret validation
 
 Secret validation sends a signed `track/getFileUrl` request for a known track.

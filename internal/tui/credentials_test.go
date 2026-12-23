@@ -1,0 +1,113 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/gdamore/tcell/v2"
+
+	"github.com/WenqiOfficial/qobuz-dl-go/internal/api"
+	"github.com/WenqiOfficial/qobuz-dl-go/internal/auth"
+	"github.com/WenqiOfficial/qobuz-dl-go/internal/config"
+)
+
+func TestEmailAdvancedOptions(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	ui := &app{screen: screen, language: english}
+	ui.push(home)
+	ui.signIn("", nil)
+	ui.activate(1)
+	key := func(k tcell.Key) { ui.key(tcell.NewEventKey(k, 0, tcell.ModNone)) }
+	typeText := func(s string) {
+		for _, r := range s {
+			ui.key(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+		}
+	}
+	typeText(" listener@example.com ")
+	key(tcell.KeyEnter)
+	typeText(" my-pass ")
+	if options, ok := ui.loginOptions(); !ok || options.Email != "listener@example.com" ||
+		options.Password != " my-pass " || options.AppID != "" || options.AppSecret != "" {
+		t.Fatal("default login should keep password whitespace and use automatic app credentials")
+	}
+	key(tcell.KeyTab)
+	key(tcell.KeyEnter)
+	typeText("123456789")
+	if options, ok := ui.loginOptions(); !ok || options.AppID != "123456789" || options.AppSecret != "" {
+		t.Fatal("could not pin just the App ID")
+	}
+	key(tcell.KeyTab)
+	typeText("my-secret")
+	for _, size := range [][2]int{{26, 9}, {40, 13}, {80, 24}} {
+		screen.SetSize(size[0], size[1])
+		ui.draw()
+		var text strings.Builder
+		for y := 0; y < size[1]; y++ {
+			for x := 0; x < size[0]; x++ {
+				r, _, _, _ := screen.GetContent(x, y)
+				text.WriteRune(r)
+			}
+		}
+		if strings.Contains(text.String(), "my-secret") || strings.Contains(text.String(), "my-pass") ||
+			!strings.Contains(text.String(), "App Secret") || !strings.Contains(text.String(), "Verify and sign in") {
+			t.Fatalf("form leaked credentials or clipped an essential control at %v", size)
+		}
+	}
+	ui.popup.credentialError(api.ErrInvalidSecret, english)
+	if ui.popup.form.focus != secretField || !ui.popup.field.selected {
+		t.Fatal("invalid secret should be selected for replacement")
+	}
+	typeText("replacement")
+	if options, ok := ui.loginOptions(); !ok || options.AppSecret != "replacement" ||
+		options.AppID != "123456789" || options.Password != " my-pass " {
+		t.Fatal("correcting an app secret lost the other fields")
+	}
+	ui.popup.credentialError(api.ErrBadCredentials, english)
+	if _, ok := ui.loginOptions(); ok || ui.popup.form.focus != passwordField || ui.popup.form.secret.value() != "replacement" {
+		t.Fatal("bad password should require a new password and keep the app credentials")
+	}
+}
+
+func TestEmailPasswordReuseStaysWithOriginalAddress(t *testing.T) {
+	ui := &app{user: config.Account{Email: "listener@example.com", Password: "saved"}}
+	for _, password := range []string{"", "from-startup"} {
+		ui.popup = ui.credentials(auth.Options{Email: ui.user.Email, Password: password}, manualLogin, nil)
+		if _, ok := ui.loginOptions(); !ok || len(ui.popup.form.password.text) != 0 {
+			t.Fatal("re-login should support the original password without filling the editor")
+		}
+		ui.popup.form.email = newEditor("other@example.com", false)
+		if _, ok := ui.loginOptions(); ok || ui.popup.form.focus != passwordField {
+			t.Fatal("password followed the wrong email address")
+		}
+	}
+}
+
+func TestKeepPendingAppSeparateFromActiveSession(t *testing.T) {
+	ui := &app{client: &api.Client{}, user: config.Account{AppID: "working", UserToken: "saved", TokenAppID: "working"}}
+	opts := auth.Options{AppID: "candidate", AppSecret: "unverified"}
+	origin := ui.credentials(opts, manageApp, nil)
+	ui.confirmPendingApp(origin, opts, api.ErrInvalidResponse)
+	ui.activate(0)
+	if ui.popup != origin || ui.user.PendingAppID != "" {
+		t.Fatal("default action should return to the same form without changes")
+	}
+	ui.confirmPendingApp(origin, opts, api.ErrInvalidSecret)
+	ui.activate(1)
+	if ui.user.AppID != "working" || ui.user.TokenAppID != "working" || ui.user.UserToken != "saved" ||
+		ui.client == nil || ui.user.PendingAppID != "candidate" || ui.user.PendingAppSecret != "unverified" {
+		t.Fatal("unverified app replaced the active session or was not kept")
+	}
+	for _, mode := range []loginMode{manualLogin, tokenLogin, manageApp} {
+		form := ui.credentials(auth.Options{}, mode, nil).form
+		if !form.expanded || form.appID.value() != "candidate" || form.secret.value() != "unverified" {
+			t.Fatal("pending app not offered for interactive verification")
+		}
+	}
+	if form := ui.credentials(auth.Options{AppID: "explicit"}, manualLogin, nil).form; form.appID.value() != "explicit" || form.secret.value() != "" {
+		t.Fatal("a draft must not override explicit options")
+	}
+}

@@ -50,6 +50,9 @@ func (ui *app) accountPanel(left, top, width, room, actions int) int {
 	if appID == "" {
 		appID = ui.options.AppID
 	}
+	if appID == "" && !ui.hasAccount() {
+		appID = ui.user.PendingAppID
+	}
 	if appID == "" {
 		appID = ui.user.AppID
 	}
@@ -132,9 +135,11 @@ func (ui *app) credentialOverlay(width, height int) {
 	popup := ui.popup
 	form := popup.form
 	controls := form.controls()
-	fields := len(controls) - 1
-	if form.mode == tokenLogin {
-		fields--
+	fields := 0
+	for _, control := range controls {
+		if form.input(control) != nil {
+			fields++
+		}
 	}
 	box := min(58, width-2)
 	lines := len(controls) + 3
@@ -146,7 +151,7 @@ func (ui *app) credentialOverlay(width, height int) {
 	if spacious {
 		lines += len(controls)
 	}
-	left, top := (width-box)/2, max(0, (height-3-lines)/2)
+	left, top := (width-box)/2, max(0, (height-2-lines)/2)
 	ui.fill(left, top, box, lines, tile)
 	padding := 1
 	if stacked {
@@ -231,6 +236,16 @@ func (ui *app) credentialInput(control credentialControl, left, top, width int, 
 	form := popup.form
 	label, placeholder := "User Token", ""
 	switch control {
+	case emailField:
+		label = ui.tr("邮箱")
+	case passwordField:
+		label = ui.tr("密码")
+		if form.canReusePassword() {
+			placeholder = ui.tr("使用已保存的密码")
+			if form.options.Password != "" {
+				placeholder = ui.tr("使用启动参数中的密码")
+			}
+		}
 	case appIDField:
 		label, placeholder = "App ID", ui.maskedAppID(ui.user.AppID)
 		if form.mode == browserLogin {

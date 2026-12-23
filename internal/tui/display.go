@@ -340,7 +340,20 @@ func (ui *app) rowList(left, top, width, room int, rows []row, stride int) {
 		}
 		ui.fill(left, line, width, 1, background)
 		prefix := fmt.Sprintf("%2d  ", index+1)
+		if width < 32 {
+			prefix = fmt.Sprintf("%d ", index+1)
+		}
 		right := min(width/2, cellWidth.StringWidth(item.detail))
+		// Keep menu actions readable even when a translated setting or a
+		// long account name competes with the label on a narrow screen.
+		if p := ui.current().page; p == home || p == settings {
+			space := width - cellWidth.StringWidth(prefix+item.title) - 4
+			if right > space && space < 5 {
+				right = 0
+			} else {
+				right = min(right, space)
+			}
+		}
 		if right == 0 && ui.current().page != tasks {
 			item.detail = "›"
 			right = 1

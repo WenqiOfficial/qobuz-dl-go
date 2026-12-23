@@ -132,6 +132,10 @@ Use the `search` command to search and download:
 
 Search results are displayed as an interactive list. Select an item to download. You can set download preferences such as quality and proxy in advance.
 
+### Preview confirmation
+
+Single tracks, albums and search downloads compare the catalog duration with the audio response. A complete short track normally needs no confirmation. If a three-minute track returns only 30 seconds, the app asks once before writing audio. Enter `y` or `yes` to continue. An empty answer or end of input skips the track and lets the album continue. In the TUI, press `F2` to respond.
+
 ## 7. Concurrent Downloads
 
 Use `--threads` or `-n` to set the number of concurrent download threads (default 3, max 10):

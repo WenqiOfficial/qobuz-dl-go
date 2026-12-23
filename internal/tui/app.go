@@ -29,6 +29,7 @@ const (
 	settings
 	updates
 	tasks
+	trackDetails
 )
 
 type row struct {
@@ -41,6 +42,9 @@ type view struct {
 	selected int
 	title    string
 	results  []resource
+	target   resource
+	picker   *albumPicker
+	job      *job
 	loading  bool
 	cancel   context.CancelFunc
 }
@@ -51,6 +55,7 @@ type dialog struct {
 	selected    int
 	field       *editor
 	form        *credentialForm
+	transfer    *transferPanel
 	onBack      func()
 	waiting     bool
 	cancel      context.CancelFunc
@@ -90,7 +95,6 @@ type app struct {
 	persist          bool
 	readError        bool
 	prefs            config.Config
-	target           resource
 	query            string
 	searchType       int
 	jobs             []*job
@@ -267,6 +271,12 @@ func (ui *app) showTasks() {
 		ui.back()
 		return
 	}
+	if ui.current().page == trackDetails {
+		ui.back()
+		if ui.current().page == tasks {
+			return
+		}
+	}
 	page := ui.push(tasks)
 	pending := ui.pending()
 	for index, job := range ui.jobs {
@@ -388,6 +398,9 @@ func (ui *app) key(event *tcell.EventKey) {
 		return
 	}
 	selection := ui.current().selected
+	if ui.popup == nil && ui.trackKey(event) {
+		return
+	}
 	step := 1
 	if ui.popup != nil {
 		selection = ui.popup.selected

@@ -82,7 +82,7 @@ func (ui *app) bind(left, top, width, height int, action func()) {
 func (ui *app) layout() (int, int, int) {
 	width, height := ui.screen.Size()
 	rail := 0
-	if width >= 108 && height >= 16 && ui.current().page != tasks {
+	if width >= 108 && height >= 16 && ui.current().page != tasks && ui.current().page != trackDetails {
 		rail = min(40, width/3)
 	}
 	return width - rail, height, rail
@@ -268,13 +268,16 @@ func (ui *app) wave(left, center, width int) {
 
 func (ui *app) list(width, height int, rows []row) {
 	current := ui.current()
-	heading := ui.tr([]string{"首页", "下载", "搜索", "专辑", "账户中心", "设置", "应用更新", "任务中心"}[current.page])
+	heading := ui.tr([]string{"首页", "下载", "搜索", "专辑", "账户中心", "设置", "应用更新", "任务中心", "曲目详情"}[current.page])
 	pad := max(2, (width-102)/2)
 	top := 2
 	if height < 14 {
 		top = 1
 	}
 	text := "‹  " + heading
+	if current.picker != nil {
+		text += "   /   " + current.target.title
+	}
 	if current.title != "" {
 		text += "   /   " + current.title
 	}
@@ -284,6 +287,10 @@ func (ui *app) list(width, height int, rows []row) {
 	ui.text(pad, top, width-2*pad, text, paint(teal, ink).Bold(true))
 	ui.bind(pad, top, min(width-2*pad, 3+cellWidth.StringWidth(heading)), 1, ui.back)
 	top++
+	if current.picker != nil || current.page == trackDetails {
+		ui.trackList(pad, top, width-2*pad, height-3-top, rows)
+		return
+	}
 	if current.page == account {
 		top = ui.accountPanel(pad, top, width-2*pad, height-3-top, len(rows))
 	} else if height >= 15 {
@@ -291,7 +298,7 @@ func (ui *app) list(width, height int, rows []row) {
 		var caption string
 		switch current.page {
 		case download:
-			caption = ui.target.detail
+			caption = current.target.detail
 		case updates:
 			caption = "Qobuz DL Go  " + version.Short()
 		case tasks:
@@ -373,6 +380,8 @@ func (ui *app) bar(left, line, width int, task *job, background tcell.Color) {
 	switch task.state {
 	case failed:
 		color = coral
+	case limited:
+		color = amber
 	case cancelled, skipped:
 		color = muted
 	case running:
@@ -387,21 +396,27 @@ func (ui *app) bar(left, line, width int, task *job, background tcell.Color) {
 }
 
 func (ui *app) queueSummary() string {
-	waiting, complete, failedCount := 0, 0, 0
+	waiting, complete, failedCount, limitedCount := 0, 0, 0, 0
 	for _, task := range ui.jobs {
 		switch task.state {
 		case queued:
 			waiting++
 		case completed:
 			complete++
+		case limited, skipped:
+			limitedCount++
 		case failed:
 			failedCount++
 		}
 	}
-	if failedCount > 0 {
-		return fmt.Sprintf(ui.tr("排队 %d · 完成 %d · 失败 %d"), waiting, complete, failedCount)
+	summary := fmt.Sprintf(ui.tr("排队 %d · 完成 %d"), waiting, complete)
+	if limitedCount > 0 {
+		summary += " · " + fmt.Sprintf(ui.tr("有限制 %d"), limitedCount)
 	}
-	return fmt.Sprintf(ui.tr("排队 %d · 完成 %d"), waiting, complete)
+	if failedCount > 0 {
+		summary += " · " + fmt.Sprintf(ui.tr("失败 %d"), failedCount)
+	}
+	return summary
 }
 
 func (ui *app) sidebar(left, width, height int) {
@@ -424,12 +439,12 @@ func (ui *app) sidebar(left, width, height int) {
 		if task.state == failed {
 			color = coral
 		}
-		if task.answer != nil {
+		if task.answer != nil || task.state == limited {
 			color = amber
 		}
 		ui.text(left+2, line+1, width-4, task.label(ui.language), paint(color, panel))
 		ui.bar(left+2, line+2, width-4, task, panel)
-		ui.bind(left+1, line, width-2, 3, func() { ui.jobActions(task) })
+		ui.bind(left+1, line, width-2, 3, func() { ui.openJob(task) })
 		line += 4
 	}
 	if ui.active != nil {
@@ -457,7 +472,7 @@ func (ui *app) footer(width, height int) {
 	if task := ui.active; task != nil {
 		status, color = ui.spinner()+" "+task.label(ui.language)+"  "+task.name(ui.language), teal
 		if task.answer != nil {
-			status, color = ui.tr("待确认试听 · ")+task.preview, amber
+			status, color = task.label(ui.language)+" · "+task.question.title, amber
 		}
 	} else if task := ui.pending(); task != nil {
 		status, color = task.label(ui.language)+" · "+task.name(ui.language), amber
@@ -472,6 +487,12 @@ func (ui *app) footer(width, height int) {
 	hints := ui.tr("↑↓ 选择   Enter 确认   / 搜索   Esc 返回   Q 退出")
 	if width < 59 {
 		hints = ui.tr("↵ 确认  / 搜索  Esc 返回")
+	}
+	if ui.current().picker != nil {
+		hints = ui.tr("Space 勾选   A 全选/清空   P 仅可播放   D 下载   Esc 返回")
+		if width < 68 {
+			hints = ui.tr("空格 选   A 全选   D 下载")
+		}
 	}
 	if ui.message != "" && ui.active != nil {
 		hints = ui.message
@@ -496,6 +517,10 @@ func (ui *app) overlay(width, height int) {
 	ui.hits = ui.hits[:0]
 	if popup.form != nil {
 		ui.credentialOverlay(width, height)
+		return
+	}
+	if popup.transfer != nil {
+		ui.transferOverlay(width, height)
 		return
 	}
 	box := min(60, width-2)
@@ -545,14 +570,19 @@ func (ui *app) overlay(width, height int) {
 		ui.bind(left+2, line+2, 11, 1, func() { ui.edit(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone)) })
 		return
 	}
+	ui.drawChoices(left+2, line, box-4)
+}
+
+func (ui *app) drawChoices(left, line, width int) {
+	popup := ui.popup
 	for index, choice := range popup.choices {
 		bg, fg := tile, snow
 		if index == popup.selected {
 			bg, fg = teal, ink
 		}
-		ui.fill(left+2, line+index, box-4, 1, bg)
-		ui.text(left+3, line+index, box-6, fmt.Sprintf("%d   %s", index+1, choice.title), paint(fg, bg).Bold(true))
-		ui.bind(left+2, line+index, box-4, 1, func() { ui.activate(index) })
+		ui.fill(left, line+index, width, 1, bg)
+		ui.text(left+1, line+index, width-2, fmt.Sprintf("%d   %s", index+1, choice.title), paint(fg, bg).Bold(true))
+		ui.bind(left, line+index, width, 1, func() { ui.activate(index) })
 	}
 }
 

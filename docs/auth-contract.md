@@ -112,8 +112,17 @@ test track.
 
 ## Token and login validation
 
-Token validation calls `user/login` with `user_auth_token` and the current App
-ID. A successful response must be JSON with a non-empty `user_auth_token`.
+Token validation follows the session restore flow in the
+[Qobuz web player 8.4.1-b002](https://play.qobuz.com/resources/8.4.1-b002/bundle.js).
+It sends `POST user/login` with the form field `extra=partner`, the selected
+token in `X-User-Auth-Token` and the App ID in `X-App-Id`. The token never
+appears in the login URL. Login requests do not follow redirects or inherit
+an earlier session's token. The password login path is separate.
+
+A generic 401 mentioning a password on a token-only request indicates
+rejection, not a confirmed expiry, wrong password or App ID mismatch.
+An accepted signature does not establish that a token belongs to that app.
+A successful response must be JSON with a non-empty `user_auth_token`.
 When a user supplies a different token, the CLI carries a saved password across
 only if the response identifies the same account. It compares user IDs when
 both are available. If either ID is missing, it compares email addresses.
@@ -122,8 +131,8 @@ both are available. If either ID is missing, it compares email addresses.
 | --- | --- | --- |
 | 200 with non-empty token | Authenticated | Store the token and its issuing App ID. |
 | 200 HTML/non-JSON or empty token | Invalid response | Report a proxy/upstream response problem; do not rotate secrets. |
-| 401 for the saved token | Invalid token | Sign in again with the saved password or prompt for credentials. |
-| 401 for a different token supplied with `--token` | Invalid token | Report the failure and preserve the saved account. |
+| 401 for the saved token | Token rejected | Sign in again with the saved password or prompt for credentials. |
+| 401 for a different token supplied with `--token` | Token rejected | Report the failure and preserve the saved account. |
 | 401 password login | Bad credentials | Report incorrect email/password; do not retry through another host. |
 | 400/401 App ID rejection | App ID mismatch | With automatic credentials, retry once with the token's saved issuing app and verify its secret before adopting it. Skip bindings for a different token. |
 | 403 | Forbidden | Report the account/region restriction; do not refresh credentials. |

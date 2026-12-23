@@ -129,10 +129,12 @@ func (c *Client) request() *req.Request {
 // Login performs the user login and stores the UserAuthToken.
 // If UseProxy is true, tries proxy first then falls back to direct.
 func (c *Client) Login(email, password string) (*LoginResponse, error) {
-	return c.loginWithParams(map[string]string{
-		"email":    email,
-		"password": password,
-		"app_id":   c.AppID,
+	return c.login(func(request *req.Request, endpoint string) (*req.Response, error) {
+		return request.SetQueryParams(map[string]string{
+			"email":    email,
+			"password": password,
+			"app_id":   c.AppID,
+		}).Get(endpoint)
 	})
 }
 
@@ -178,15 +180,22 @@ func (c *Client) ExchangeOAuthCode(code, privateKey, verifier string) (string, e
 
 // LoginWithToken validates a user token and refreshes the authenticated session.
 func (c *Client) LoginWithToken(token string) (*LoginResponse, error) {
-	result, err := c.loginWithParams(map[string]string{
-		"user_auth_token": token,
-		"app_id":          c.AppID,
+	token = strings.TrimSpace(token)
+	if token == "" || strings.ContainsAny(token, "\r\n") {
+		return nil, ErrTokenInvalid
+	}
+	result, err := c.login(func(request *req.Request, endpoint string) (*req.Response, error) {
+		return request.SetHeader("X-User-Auth-Token", token).
+			SetHeader("Content-Type", "application/x-www-form-urlencoded").
+			SetFormData(map[string]string{"extra": "partner"}).
+			Post(endpoint)
 	})
 	if err != nil {
 		var statusErr *StatusError
 		if errors.As(err, &statusErr) && statusErr.Code == http.StatusUnauthorized {
 			if statusErr.Kind == ErrorKindBadCredentials {
 				statusErr.Kind = ErrorKindTokenInvalid
+				statusErr.Message = "Token sign-in was rejected"
 			}
 			c.SetUserToken("")
 		}
@@ -194,40 +203,29 @@ func (c *Client) LoginWithToken(token string) (*LoginResponse, error) {
 	return result, err
 }
 
-func (c *Client) loginInternal(email, password string) (*LoginResponse, error) {
-	return c.loginAtBase(map[string]string{
-		"email":    email,
-		"password": password,
-		"app_id":   c.AppID,
-	}, "")
-}
-
-func (c *Client) loginWithParams(params map[string]string) (*LoginResponse, error) {
-	result, err := c.loginAtBase(params, "")
+func (c *Client) login(send func(*req.Request, string) (*req.Response, error)) (*LoginResponse, error) {
+	const endpoint = "user/login"
+	transport := c.HTTP.Clone().SetRedirectPolicy(req.NoRedirectPolicy())
+	defer transport.GetClient().CloseIdleConnections()
+	transport.Headers.Del("X-User-Auth-Token")
+	attempt := func(target string) (*req.Response, error) {
+		request := transport.R().SetContext(c.ctx).SetHeader("X-App-Id", c.AppID)
+		resp, err := send(request, target)
+		return resp, checkResponse(resp, err, endpoint)
+	}
+	resp, err := attempt(endpoint)
 	if err != nil && c.UseProxy && c.currentBase == BaseURLProxy && isTransportOrServerError(err) {
-		return c.loginAtBase(params, c.directBase)
+		resp, err = attempt(strings.TrimRight(c.directBase, "/") + "/" + endpoint)
 	}
-	return result, err
-}
-
-func (c *Client) loginAtBase(params map[string]string, baseURL string) (*LoginResponse, error) {
-	request := c.request().SetQueryParams(params)
-	endpoint := "user/login"
-	if baseURL != "" {
-		endpoint = strings.TrimRight(baseURL, "/") + "/user/login"
-	}
-
-	resp, err := request.Get(endpoint)
-	if err := checkResponse(resp, err, "user/login"); err != nil {
+	if err != nil {
 		return nil, err
 	}
-
 	var result LoginResponse
-	if err := resp.UnmarshalJson(&result); err != nil {
-		return nil, invalidResponseError("user/login", "login returned a non-JSON response")
+	if resp.StatusCode != http.StatusOK || resp.UnmarshalJson(&result) != nil {
+		return nil, invalidResponseError(endpoint, "invalid login response")
 	}
 	if strings.TrimSpace(result.UserAuthToken) == "" {
-		return nil, invalidResponseError("user/login", "login response did not contain a user auth token")
+		return nil, invalidResponseError(endpoint, "login response did not contain a user auth token")
 	}
 
 	c.SetUserToken(result.UserAuthToken)

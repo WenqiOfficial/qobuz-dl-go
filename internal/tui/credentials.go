@@ -181,9 +181,9 @@ func (popup *dialog) credentialError(err error) {
 		popup.invalidField(secretField, "App Secret 验证失败")
 	case errors.Is(err, api.ErrTokenInvalid), errors.Is(err, auth.ErrLoginRequired):
 		if popup.form.mode == tokenLogin {
-			popup.invalidField(tokenField, "Token 无效或已过期")
+			popup.invalidField(tokenField, "Token 未通过验证，请核对 Token 和 App ID")
 		} else if popup.form.mode == manageApp {
-			popup.note = "当前 Token 无效，请重新登录"
+			popup.note = "当前 Token 未通过验证，请重新登录"
 		} else {
 			popup.note = explain(err)
 		}

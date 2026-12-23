@@ -92,7 +92,7 @@ func TestBrowserLogin(t *testing.T) {
 			}
 			io.WriteString(writer, `{"token":"new"}`)
 		case "/user/login":
-			if request.URL.Query().Get("user_auth_token") != "new" {
+			if request.Header.Get("X-User-Auth-Token") != "new" {
 				t.Error("expected only the newly issued token")
 			}
 			io.WriteString(writer, `{"user_auth_token":"validated","user":{"id":3}}`)
@@ -310,7 +310,7 @@ func TestPrepareExplicitEmailForcesPasswordLogin(t *testing.T) {
 			writer.WriteHeader(http.StatusUnauthorized)
 			_, _ = writer.Write([]byte(`{"message":"User authentication is required"}`))
 		case "/user/login":
-			if request.URL.Query().Get("user_auth_token") != "" {
+			if request.Header.Get("X-User-Auth-Token") != "" || request.URL.Query().Has("user_auth_token") {
 				tokenValidations.Add(1)
 				writer.WriteHeader(http.StatusUnauthorized)
 				_, _ = writer.Write([]byte(`{"message":"Invalid user auth token"}`))
@@ -362,7 +362,7 @@ func TestPrepareExpiredTokenUsesSavedPasswordWithoutRefreshingSecret(t *testing.
 			writer.WriteHeader(http.StatusUnauthorized)
 			_, _ = writer.Write([]byte(`{"message":"User authentication is required"}`))
 		case "/user/login":
-			if request.URL.Query().Get("user_auth_token") == "expired-token" {
+			if request.Header.Get("X-User-Auth-Token") == "expired-token" {
 				tokenValidations.Add(1)
 				writer.WriteHeader(http.StatusUnauthorized)
 				_, _ = writer.Write([]byte(`{"message":"Invalid user auth token"}`))
@@ -536,7 +536,7 @@ func TestPreparePreservesTokenWhenIssuingAppIDIsRateLimited(t *testing.T) {
 			return
 		}
 		logins.Add(1)
-		if request.URL.Path != "/user/login" || request.URL.Query().Get("user_auth_token") != "test-token" {
+		if request.URL.Path != "/user/login" || request.Header.Get("X-User-Auth-Token") != "test-token" {
 			t.Errorf("unexpected authentication request to %s", request.URL.Path)
 		}
 		if request.Header.Get("X-App-Id") == "current-app" {
@@ -678,8 +678,7 @@ func TestCheckCredentialsBeforeApplyingAppChange(t *testing.T) {
 					return
 				}
 				logins.Add(1)
-				query := request.URL.Query()
-				if query.Get("user_auth_token") != scenario.token || query.Has("password") || query.Get("app_id") != "new-app" {
+				if request.Header.Get("X-User-Auth-Token") != scenario.token || request.URL.RawQuery != "" || request.Header.Get("X-App-Id") != "new-app" {
 					t.Error("expected only the existing token under the selected App ID")
 				}
 				if scenario.reject {

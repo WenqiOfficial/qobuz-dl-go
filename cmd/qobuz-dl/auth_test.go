@@ -136,8 +136,8 @@ func TestAuthDoctorJSONReportsValidTokenWithoutSecrets(t *testing.T) {
 			writer.WriteHeader(http.StatusUnauthorized)
 			_, _ = writer.Write([]byte(`{"message":"User authentication is required"}`))
 		case "/user/login":
-			if request.URL.Query().Get("user_auth_token") != "saved-token-value" {
-				t.Errorf("unexpected token query: %q", request.URL.Query().Get("user_auth_token"))
+			if request.Header.Get("X-User-Auth-Token") != "saved-token-value" {
+				t.Error("expected the saved token in the session header")
 			}
 			_, _ = writer.Write([]byte(`{"user_auth_token":"saved-token-value","user":{"id":42}}`))
 		}

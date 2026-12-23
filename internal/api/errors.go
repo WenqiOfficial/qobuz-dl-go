@@ -117,8 +117,12 @@ func responseError(resp *req.Response, endpoint string) error {
 	}
 	if endpoint == "user/login" && resp.Request != nil {
 		decoded, _ := url.QueryUnescape(message)
-		for _, key := range []string{"email", "password", "user_auth_token"} {
-			value := resp.Request.QueryParams.Get(key)
+		for _, value := range []string{
+			resp.Request.QueryParams.Get("email"),
+			resp.Request.QueryParams.Get("password"),
+			resp.Request.QueryParams.Get("user_auth_token"),
+			resp.Request.Headers.Get("X-User-Auth-Token"),
+		} {
 			if value != "" && (strings.Contains(message, value) ||
 				strings.Contains(decoded, value) || strings.Contains(message, url.QueryEscape(value))) {
 				statusErr.Message = http.StatusText(resp.StatusCode)

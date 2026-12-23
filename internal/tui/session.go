@@ -49,8 +49,10 @@ func explain(err error) string {
 		return "应用凭证验证失败"
 	case errors.Is(err, api.ErrBadCredentials):
 		return "邮箱或密码错误"
-	case errors.Is(err, api.ErrTokenInvalid), errors.Is(err, auth.ErrLoginRequired):
-		return "登录已过期"
+	case errors.Is(err, api.ErrTokenInvalid):
+		return "Token 验证未通过"
+	case errors.Is(err, auth.ErrLoginRequired):
+		return "需要重新登录"
 	case errors.Is(err, api.ErrForbidden):
 		return "账户或所在地区无权访问"
 	case errors.Is(err, api.ErrTransient):
@@ -75,7 +77,7 @@ func (ui *app) sessionLabel() string {
 	case ui.options.Email != "" || ui.options.Token != "":
 		return "待登录"
 	case ui.check.token == expiredToken:
-		return ui.identity() + " · 登录已过期"
+		return ui.identity() + " · 需重新登录"
 	case ui.client != nil && !ui.persist:
 		return ui.identity() + " · 临时登录"
 	case ui.client != nil:
@@ -392,7 +394,7 @@ func (ui *app) logout() {
 	ui.notify(ui.sessionLabel())
 }
 
-const expiredToken = "已失效"
+const expiredToken = "未通过"
 
 type accountCheck struct {
 	token, application, appID string

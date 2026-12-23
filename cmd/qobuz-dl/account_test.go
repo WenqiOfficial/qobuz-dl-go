@@ -95,7 +95,7 @@ func TestAccountCLILifecycle(t *testing.T) {
 		case "/user/login":
 			query := request.URL.Query()
 			switch {
-			case query.Get("user_auth_token") == "fixture-token-temporary":
+			case request.Header.Get("X-User-Auth-Token") == "fixture-token-temporary":
 				tokens.Add(1)
 				_, _ = io.WriteString(writer, `{"user_auth_token":"fixture-token-rotated","user":{"id":7}}`)
 			case query.Get("email") == "listener@example.test" && query.Get("password") == "fixture-password":

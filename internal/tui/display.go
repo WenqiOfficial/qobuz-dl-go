@@ -44,6 +44,12 @@ func paint(foreground, background tcell.Color) tcell.Style {
 func (ui *app) fill(left, top, width, height int, background tcell.Color) {
 	style := paint(snow, background)
 	for line := top; line < top+height; line++ {
+		// A dialog can start in the second column of a wide glyph.
+		if left > 0 && width > 0 {
+			if _, _, previous, size := ui.canvas.GetContent(left-1, line); size == 2 {
+				ui.canvas.SetContent(left-1, line, ' ', nil, previous)
+			}
+		}
 		for column := left; column < left+width; column++ {
 			ui.canvas.SetContent(column, line, ' ', nil, style)
 		}
@@ -129,11 +135,24 @@ func (ui *app) present(width, height int) {
 	for line := 0; line < height; line++ {
 		for column := 0; column < width; {
 			symbol, combining, style, size := ui.canvas.GetContent(column, line)
+			// The Windows console marks both columns clean when it draws a
+			// wide glyph. Clear any old character before it becomes hidden,
+			// or tcell can skip it when it reappears on a later frame.
+			if size == 2 {
+				if _, _, _, previous := ui.screen.GetContent(column, line); previous != 2 {
+					ui.screen.SetContent(column+1, line, ' ', nil, style)
+				}
+			}
 			ui.screen.SetContent(column, line, symbol, combining, style)
 			column += size
 		}
 	}
-	ui.screen.Show()
+	if ui.syncPending {
+		ui.syncPending = false
+		ui.screen.Sync()
+	} else {
+		ui.screen.Show()
+	}
 }
 
 func (ui *app) header(width int) {

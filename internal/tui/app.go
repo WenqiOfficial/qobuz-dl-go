@@ -69,6 +69,7 @@ type editor struct {
 type app struct {
 	canvas                   tcell.CellBuffer
 	screen                   tcell.Screen
+	syncPending              bool
 	ctx                      context.Context
 	events                   chan func()
 	stack                    []*view
@@ -187,7 +188,8 @@ func (ui *app) run() error {
 			case *tcell.EventPaste:
 				ui.pasting = event.Start()
 			case *tcell.EventResize:
-				ui.screen.Sync()
+				// Repaint the new layout, not the old buffer at the new size.
+				ui.syncPending = true
 			case *tcell.EventError:
 				return event
 			}
@@ -359,6 +361,10 @@ func (ui *app) key(event *tcell.EventKey) {
 	}
 	if key == tcell.KeyCtrlC {
 		ui.quit()
+		return
+	}
+	if key == tcell.KeyCtrlL {
+		ui.syncPending = true
 		return
 	}
 	if key == tcell.KeyEscape {

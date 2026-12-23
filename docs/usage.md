@@ -6,13 +6,29 @@
 
 在交互式终端运行 `qobuz-dl-go` 或 `qobuz-dl-go tui`。方向键和 Enter、数字键、鼠标均可选取菜单。按 `Esc` 返回，`F1` 回到首页，`Q` 退出。
 
+界面默认跟随系统语言。中文环境使用简体中文，其他环境和无法识别的语言使用英文。在「设置 → 语言 / Language」选择「跟随系统」、简体中文或 English。选择后会立即切换，并单独写入程序旁的 `config.json`，无需再保存默认设置。按 `Ctrl+L` 可重绘当前界面。
+
 按 `/` 搜索，用 Tab 切换专辑、单曲和艺人。选中曲目或专辑后按 Enter 确认下载。宽屏右侧显示队列，窄屏可从底栏进入任务中心。按 `F2` 查看任务、取消或重试，遇到待确认的试听片段时按 `F2` 决定下载或跳过。下载在当前进程内运行，退出时会提示取消未完成的任务。
 
-首页读取本地账户。首次搜索或下载时会验证登录状态。使用浏览器、邮箱密码或 Token 登录后，可选择记住账户或仅本次使用。`tui --nosave` 仅使用临时会话。在账户页选择「检查连接」可在线验证应用凭证和已有 Token。
+首页离线读取本地账户。首次搜索或下载时会验证登录状态。登录成功后选择「记住此账户」或「仅本次使用」，程序会继续刚才的操作。`tui --nosave` 只在当前窗口使用新凭证。
+
+### Token 登录
+
+1. 在「账户 → 登录 → Token 登录」粘贴 User Token，按 Enter 验证。默认优先使用本机已有的应用凭证，缺失时自动获取。
+2. Token 需要指定应用时，点「高级选项」或按 Tab 再按 Enter。可单填 App ID，也可填完整的 App ID 和 App Secret。留空密钥会优先使用匹配的本地密钥。Token 和密钥始终遮挡。
+3. 用 Tab 或 Shift+Tab 切换字段，Ctrl+U 清空当前输入。验证失败会保留输入并选中出错字段。限流时显示服务端给出的等待时间。验证中按 Esc 回到表单。
+
+### 账户中心
+
+「已保存」表示存在本地登录记录。选择「检查连接」可在线查看 Token 和应用凭证的验证结果、脱敏的 App ID 和连接方式。检查不会提交密码或写入账户文件。
+
+- 「管理应用凭证」先验证新凭证和当前 Token，通过后才可应用。未登录时也能单独配置应用凭证。临时会话中的修改仅在当前窗口有效。
+- 「重新登录」用本账户已保存的邮箱和密码重新认证，只有 Token 时打开可替换的 Token 表单。「切换账户」重新选择登录方式。
+- 有待处理的下载时，切换账户、修改应用凭证和退出登录会暂时锁定。任务因登录过期暂停时，可从账户中心或任务中心登录并继续。
 
 ## 1. 基础下载
 
-下载单曲或专辑，只需提供 URL 或 ID：
+传入单曲或专辑链接，也可以直接输入单曲 ID。
 
 ```bash
 # 下载专辑
@@ -147,25 +163,18 @@
 
 ## 10. Shell 补全
 
-生成 Shell 自动补全脚本：
+选择对应的命令。程序直接将脚本写入当前目录，文件名见右侧注释。
 
 ```bash
-# Bash
-./qobuz-dl-go completion bash > /etc/bash_completion.d/qobuz-dl-go
-
-# Zsh
-./qobuz-dl-go completion zsh > "${fpath[1]}/_qobuz-dl-go"
-
-# Fish
-./qobuz-dl-go completion fish > ~/.config/fish/completions/qobuz-dl-go.fish
-
-# PowerShell
-./qobuz-dl-go completion powershell | Out-String | Invoke-Expression
+./qobuz-dl-go completion bash        # qobuz-dl-go.bash
+./qobuz-dl-go completion zsh         # _qobuz-dl-go
+./qobuz-dl-go completion fish        # qobuz-dl-go.fish
+./qobuz-dl-go completion powershell  # qobuz-dl-go.ps1
 ```
 
 ## 📂 配置文件
 
-程序运行后会在同级目录下生成以下文件：
+配置和账户文件保存在可执行文件所在的目录。
 
 *   `account.json` 保存账户信息，其中的密码、Token 和 App Secret 会在本地混淆。旧版明文账户文件可以继续使用。
-*   `config.json` 在设置页选择「保存为默认设置」后，记录终端界面的下载目录、音质、专辑并发数和连接方式。
+*   `config.json` 的 `language` 可为 `auto`、`zh-CN` 或 `en`。在设置页选择「保存为默认设置」后，记录终端界面的下载目录、音质、专辑并发数和连接方式。

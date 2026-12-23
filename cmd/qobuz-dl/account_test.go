@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -44,7 +45,7 @@ func setupAccountCLI(t *testing.T, account config.Account, server *httptest.Serv
 				}
 				return store.saveErr
 			},
-			FetchSecretCandidates: func(string, bool, func(string)) (string, []api.SecretCandidate, error) {
+			FetchSecretCandidates: func(context.Context, string, bool, func(string)) (string, []api.SecretCandidate, error) {
 				t.Error("unexpected app credential discovery")
 				return "", nil, errors.New("unexpected discovery")
 			},
@@ -95,7 +96,7 @@ func TestAccountCLILifecycle(t *testing.T) {
 		case "/user/login":
 			query := request.URL.Query()
 			switch {
-			case query.Get("user_auth_token") == "fixture-token-temporary":
+			case request.Header.Get("X-User-Auth-Token") == "fixture-token-temporary":
 				tokens.Add(1)
 				_, _ = io.WriteString(writer, `{"user_auth_token":"fixture-token-rotated","user":{"id":7}}`)
 			case query.Get("email") == "listener@example.test" && query.Get("password") == "fixture-password":

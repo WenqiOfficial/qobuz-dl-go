@@ -129,10 +129,12 @@ func (c *Client) request() *req.Request {
 // Login performs the user login and stores the UserAuthToken.
 // If UseProxy is true, tries proxy first then falls back to direct.
 func (c *Client) Login(email, password string) (*LoginResponse, error) {
-	return c.loginWithParams(map[string]string{
-		"email":    email,
-		"password": password,
-		"app_id":   c.AppID,
+	return c.login(func(request *req.Request, endpoint string) (*req.Response, error) {
+		return request.SetQueryParams(map[string]string{
+			"email":    email,
+			"password": password,
+			"app_id":   c.AppID,
+		}).Get(endpoint)
 	})
 }
 
@@ -164,29 +166,36 @@ func (c *Client) ExchangeOAuthCode(code, privateKey, verifier string) (string, e
 		UserAuthToken string `json:"user_auth_token"`
 	}
 	if resp.StatusCode != http.StatusOK || resp.UnmarshalJson(&result) != nil {
-		return "", invalidResponseError(endpoint, "invalid authorization response")
+		return "", invalidResponseError(resp.StatusCode, endpoint, "invalid authorization response")
 	}
 	token := strings.TrimSpace(result.Token)
 	if token == "" {
 		token = strings.TrimSpace(result.UserAuthToken)
 	}
 	if token == "" {
-		return "", invalidResponseError(endpoint, "missing user token")
+		return "", invalidResponseError(resp.StatusCode, endpoint, "missing user token")
 	}
 	return token, nil
 }
 
 // LoginWithToken validates a user token and refreshes the authenticated session.
 func (c *Client) LoginWithToken(token string) (*LoginResponse, error) {
-	result, err := c.loginWithParams(map[string]string{
-		"user_auth_token": token,
-		"app_id":          c.AppID,
+	token = strings.TrimSpace(token)
+	if token == "" || strings.ContainsAny(token, "\r\n") {
+		return nil, ErrTokenInvalid
+	}
+	result, err := c.login(func(request *req.Request, endpoint string) (*req.Response, error) {
+		return request.SetHeader("X-User-Auth-Token", token).
+			SetHeader("Content-Type", "application/x-www-form-urlencoded").
+			SetFormData(map[string]string{"extra": "partner"}).
+			Post(endpoint)
 	})
 	if err != nil {
 		var statusErr *StatusError
 		if errors.As(err, &statusErr) && statusErr.Code == http.StatusUnauthorized {
 			if statusErr.Kind == ErrorKindBadCredentials {
 				statusErr.Kind = ErrorKindTokenInvalid
+				statusErr.Message = "Token sign-in was rejected"
 			}
 			c.SetUserToken("")
 		}
@@ -194,40 +203,30 @@ func (c *Client) LoginWithToken(token string) (*LoginResponse, error) {
 	return result, err
 }
 
-func (c *Client) loginInternal(email, password string) (*LoginResponse, error) {
-	return c.loginAtBase(map[string]string{
-		"email":    email,
-		"password": password,
-		"app_id":   c.AppID,
-	}, "")
-}
-
-func (c *Client) loginWithParams(params map[string]string) (*LoginResponse, error) {
-	result, err := c.loginAtBase(params, "")
-	if err != nil && c.UseProxy && c.currentBase == BaseURLProxy && isTransportOrServerError(err) {
-		return c.loginAtBase(params, c.directBase)
+func (c *Client) login(send func(*req.Request, string) (*req.Response, error)) (*LoginResponse, error) {
+	const endpoint = "user/login"
+	transport := c.HTTP.Clone().SetRedirectPolicy(req.NoRedirectPolicy())
+	defer transport.GetClient().CloseIdleConnections()
+	transport.Headers.Del("X-User-Auth-Token")
+	attempt := func(target string) (*req.Response, error) {
+		request := transport.R().SetContext(c.ctx).SetHeader("X-App-Id", c.AppID)
+		resp, err := send(request, target)
+		return resp, checkResponse(resp, err, endpoint)
 	}
-	return result, err
-}
-
-func (c *Client) loginAtBase(params map[string]string, baseURL string) (*LoginResponse, error) {
-	request := c.request().SetQueryParams(params)
-	endpoint := "user/login"
-	if baseURL != "" {
-		endpoint = strings.TrimRight(baseURL, "/") + "/user/login"
+	resp, err := attempt(endpoint)
+	if err != nil && c.UseProxy && c.currentBase == BaseURLProxy && (c.ctx == nil || c.ctx.Err() == nil) && isTransportOrServerError(err) {
+		resp, err = attempt(strings.TrimRight(c.directBase, "/") + "/" + endpoint)
 	}
-
-	resp, err := request.Get(endpoint)
-	if err := checkResponse(resp, err, "user/login"); err != nil {
+	if err != nil {
 		return nil, err
 	}
-
 	var result LoginResponse
-	if err := resp.UnmarshalJson(&result); err != nil {
-		return nil, invalidResponseError("user/login", "login returned a non-JSON response")
+	if resp.StatusCode != http.StatusOK || resp.UnmarshalJson(&result) != nil {
+		return nil, invalidResponseError(resp.StatusCode, endpoint, "invalid login response")
 	}
-	if strings.TrimSpace(result.UserAuthToken) == "" {
-		return nil, invalidResponseError("user/login", "login response did not contain a user auth token")
+	result.UserAuthToken = strings.TrimSpace(result.UserAuthToken)
+	if result.UserAuthToken == "" || strings.ContainsAny(result.UserAuthToken, "\r\n") {
+		return nil, invalidResponseError(resp.StatusCode, endpoint, "login response did not contain a valid user auth token")
 	}
 
 	c.SetUserToken(result.UserAuthToken)
@@ -264,7 +263,7 @@ func (c *Client) ValidateSecretDetailed() (SecretStatus, error) {
 	var statusErr *StatusError
 	if errors.As(err, &statusErr) {
 		switch statusErr.Code {
-		case http.StatusOK, http.StatusForbidden:
+		case http.StatusForbidden:
 			return SecretStatusValid, nil
 		case http.StatusUnauthorized:
 			if statusErr.Kind == ErrorKindAppIDRejected {
@@ -300,6 +299,19 @@ func (c *Client) FindValidSecret(secrets []string) (string, error) {
 	return "", fmt.Errorf("no valid secret found in provided list: %w", ErrInvalidSecret)
 }
 
+// getResult distinguishes empty results from a proxy page or an unrelated JSON object.
+func getResult[T any](request *req.Request, endpoint string, valid func(*T) bool) (*T, error) {
+	resp, err := request.Get(endpoint)
+	if err := checkResponse(resp, err, endpoint); err != nil {
+		return nil, err
+	}
+	var result T
+	if resp.StatusCode != http.StatusOK || resp.UnmarshalJson(&result) != nil || !valid(&result) {
+		return nil, invalidResponseError(resp.StatusCode, endpoint, "invalid or incomplete response")
+	}
+	return &result, nil
+}
+
 // GetTrackURL retrieves the download URL for a track with the specified quality.
 // Quality IDs: 5=MP3, 6=FLAC 16-bit, 7=FLAC 24-bit ≤96kHz, 27=FLAC 24-bit >96kHz.
 // This endpoint requires a signed request using the app secret.
@@ -321,17 +333,10 @@ func (c *Client) GetTrackURL(trackID string, formatID int) (*TrackURLResponse, e
 		"intent":      "stream",
 	}
 
-	var result TrackURLResponse
-	resp, err := c.request().
-		SetQueryParams(params).
-		SetSuccessResult(&result).
-		Get("track/getFileUrl")
-
-	if err := checkResponse(resp, err, "track/getFileUrl"); err != nil {
-		return nil, err
-	}
-
-	return &result, nil
+	return getResult(c.request().SetQueryParams(params), "track/getFileUrl", func(result *TrackURLResponse) bool {
+		target, err := url.Parse(result.URL)
+		return err == nil && (target.Scheme == "http" || target.Scheme == "https") && target.Hostname() != ""
+	})
 }
 
 // qualityOrder defines the quality hierarchy from highest to lowest.
@@ -385,100 +390,51 @@ func (c *Client) GetTrackURLWithFallback(trackID string, requestedFormatID int) 
 
 // GetTrack retrieves metadata for a single track by its ID.
 func (c *Client) GetTrack(trackID string) (*TrackMetadata, error) {
-	var result TrackMetadata
-	resp, err := c.request().
-		SetQueryParam("track_id", trackID).
-		SetSuccessResult(&result).
-		Get("track/get")
-
-	if err := checkResponse(resp, err, "track/get"); err != nil {
-		return nil, err
-	}
-
-	return &result, nil
+	return getResult(c.request().SetQueryParam("track_id", trackID), "track/get", func(result *TrackMetadata) bool {
+		return result.ID > 0
+	})
 }
 
 // GetAlbum retrieves metadata for an album by its ID, including all tracks.
 func (c *Client) GetAlbum(albumID string) (*AlbumMetadata, error) {
-	var result AlbumMetadata
-	resp, err := c.request().
-		SetQueryParam("album_id", albumID).
-		SetSuccessResult(&result).
-		Get("album/get")
-
-	if err := checkResponse(resp, err, "album/get"); err != nil {
-		return nil, err
-	}
-
-	return &result, nil
+	return getResult(c.request().SetQueryParam("album_id", albumID), "album/get", func(result *AlbumMetadata) bool {
+		return result.Tracks.Items != nil
+	})
 }
 
 // SearchAlbums searches for albums matching the given query.
 func (c *Client) SearchAlbums(query string, limit int) (*SearchAlbumsResponse, error) {
-	var result SearchAlbumsResponse
-	resp, err := c.request().
-		SetQueryParams(map[string]string{
-			"query": query,
-			"limit": strconv.Itoa(limit),
-		}).
-		SetSuccessResult(&result).
-		Get("album/search")
-
-	if err := checkResponse(resp, err, "album/search"); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	request := c.request().SetQueryParams(map[string]string{"query": query, "limit": strconv.Itoa(limit)})
+	return getResult(request, "album/search", func(result *SearchAlbumsResponse) bool {
+		return result.Albums.Items != nil
+	})
 }
 
 // SearchTracks searches for tracks matching the given query.
 func (c *Client) SearchTracks(query string, limit int) (*SearchTracksResponse, error) {
-	var result SearchTracksResponse
-	resp, err := c.request().
-		SetQueryParams(map[string]string{
-			"query": query,
-			"limit": strconv.Itoa(limit),
-		}).
-		SetSuccessResult(&result).
-		Get("track/search")
-
-	if err := checkResponse(resp, err, "track/search"); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	request := c.request().SetQueryParams(map[string]string{"query": query, "limit": strconv.Itoa(limit)})
+	return getResult(request, "track/search", func(result *SearchTracksResponse) bool {
+		return result.Tracks.Items != nil
+	})
 }
 
 // SearchArtists searches for artists matching the given query.
 func (c *Client) SearchArtists(query string, limit int) (*SearchArtistsResponse, error) {
-	var result SearchArtistsResponse
-	resp, err := c.request().
-		SetQueryParams(map[string]string{
-			"query": query,
-			"limit": strconv.Itoa(limit),
-		}).
-		SetSuccessResult(&result).
-		Get("artist/search")
-
-	if err := checkResponse(resp, err, "artist/search"); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	request := c.request().SetQueryParams(map[string]string{"query": query, "limit": strconv.Itoa(limit)})
+	return getResult(request, "artist/search", func(result *SearchArtistsResponse) bool {
+		return result.Artists.Items != nil
+	})
 }
 
 // GetArtistAlbums retrieves an artist's albums by artist ID.
 func (c *Client) GetArtistAlbums(artistID string, limit, offset int) (*ArtistAlbumsResponse, error) {
-	var result ArtistAlbumsResponse
-	resp, err := c.request().
-		SetQueryParams(map[string]string{
-			"artist_id": artistID,
-			"extra":     "albums",
-			"limit":     strconv.Itoa(limit),
-			"offset":    strconv.Itoa(offset),
-		}).
-		SetSuccessResult(&result).
-		Get("artist/get")
-
-	if err := checkResponse(resp, err, "artist/get"); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	request := c.request().SetQueryParams(map[string]string{
+		"artist_id": artistID,
+		"extra":     "albums",
+		"limit":     strconv.Itoa(limit),
+		"offset":    strconv.Itoa(offset),
+	})
+	return getResult(request, "artist/get", func(result *ArtistAlbumsResponse) bool {
+		return result.Albums.Items != nil
+	})
 }

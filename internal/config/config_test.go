@@ -82,6 +82,27 @@ func TestAccountRejectsNull(t *testing.T) {
 	}
 }
 
+func TestLanguageChangePreservesOtherPreferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"threads":5,"extra":{"preserve":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updatePreferences(path, map[string]any{"language": "en"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Config
+		Extra struct{ Preserve bool }
+	}
+	if err := json.Unmarshal(data, &settings); err != nil || settings.Language != "en" || settings.Threads != 5 || !settings.Extra.Preserve {
+		t.Fatalf("unexpected settings after changing language: %s (%v)", data, err)
+	}
+}
+
 func TestSaveAccountReplacesLegacyFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "account.json")
 	if err := os.WriteFile(path, []byte(`{"password":"old-password","app_id":"saved-app"}`), 0600); err != nil {

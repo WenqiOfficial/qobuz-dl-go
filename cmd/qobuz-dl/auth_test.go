@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -64,7 +65,7 @@ func setupAuthDoctorTest(t *testing.T, handler http.HandlerFunc, account *config
 				env.Saves.Add(1)
 				return nil
 			},
-			FetchSecretCandidates: func(_ string, _ bool, observeBundle func(string)) (string, []api.SecretCandidate, error) {
+			FetchSecretCandidates: func(_ context.Context, _ string, _ bool, observeBundle func(string)) (string, []api.SecretCandidate, error) {
 				env.Fetches.Add(1)
 				if env.FetchFunc != nil {
 					return env.FetchFunc(observeBundle)
@@ -136,8 +137,8 @@ func TestAuthDoctorJSONReportsValidTokenWithoutSecrets(t *testing.T) {
 			writer.WriteHeader(http.StatusUnauthorized)
 			_, _ = writer.Write([]byte(`{"message":"User authentication is required"}`))
 		case "/user/login":
-			if request.URL.Query().Get("user_auth_token") != "saved-token-value" {
-				t.Errorf("unexpected token query: %q", request.URL.Query().Get("user_auth_token"))
+			if request.Header.Get("X-User-Auth-Token") != "saved-token-value" {
+				t.Error("expected the saved token in the session header")
 			}
 			_, _ = writer.Write([]byte(`{"user_auth_token":"saved-token-value","user":{"id":42}}`))
 		}

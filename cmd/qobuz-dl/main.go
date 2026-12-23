@@ -54,12 +54,15 @@ func executeCLI(root *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	// Help, shell completions and local commands must stay offline. The
+	// explicit update command has already checked the release once.
 	switch executed.Name() {
-	case "login", "logout", "status", "tui", root.Name():
-		return nil
-	}
-	if jsonOutput, _ := executed.Flags().GetBool("json"); !jsonOutput {
-		showVersionInfo(executed.OutOrStdout())
+	case "dl", "search", "doctor":
+		help, _ := executed.Flags().GetBool("help")
+		jsonOutput, _ := executed.Flags().GetBool("json")
+		if !help && !jsonOutput {
+			showVersionInfo(executed.OutOrStdout())
+		}
 	}
 	return nil
 }
@@ -79,66 +82,97 @@ func openTerminal(cmd *cobra.Command, _ []string) error {
 		}
 		return cmd.Help()
 	}
-	options := authOptions(false, true)
-	if cmd.Flags().Changed("email") && strings.TrimSpace(options.Email) == "" {
+	if err := validateLoginFlags(cmd, nil); err != nil {
+		return err
+	}
+	return tui.Run(authOptions(false, true))
+}
+
+func validateLoginFlags(cmd *cobra.Command, _ []string) error {
+	if cmd.Flags().Changed("email") && strings.TrimSpace(flagEmail) == "" {
 		return fmt.Errorf("--email requires an email address")
 	}
-	if cmd.Flags().Changed("token") && strings.TrimSpace(options.Token) == "" {
+	if cmd.Flags().Changed("token") && strings.TrimSpace(flagToken) == "" {
 		return fmt.Errorf("--token requires a token")
 	}
-	return tui.Run(options)
+	return nil
+}
+
+func validateDownloadFlags(cmd *cobra.Command, args []string) error {
+	switch flagQuality {
+	case 5, 6, 7, 27:
+	default:
+		return fmt.Errorf("--quality must be 5, 6, 7 or 27")
+	}
+	if flagThreads < 1 || flagThreads > 10 {
+		return fmt.Errorf("--threads must be between 1 and 10")
+	}
+	return validateLoginFlags(cmd, args)
+}
+
+func downloadTarget(input string) (api.ResourceType, string, error) {
+	input = strings.TrimSpace(input)
+	if number, err := strconv.ParseUint(input, 10, 64); err == nil && number > 0 {
+		return api.TypeTrack, input, nil
+	}
+	kind, id, err := api.ParseURL(input)
+	if err != nil || (kind != api.TypeTrack && kind != api.TypeAlbum) {
+		return "", "", fmt.Errorf("expected a Qobuz track or album URL or a positive track ID")
+	}
+	return kind, id, nil
 }
 
 func newRootCommand() *cobra.Command {
 	var rootCmd = &cobra.Command{
-		Use:     "qobuz-dl-go",
-		Short:   "A high performance Qobuz music downloader",
-		Long:    "Launch the interactive music downloader or run a command.",
-		Version: version.Short(),
-		Args:    cobra.NoArgs,
-		RunE:    openTerminal,
+		Use:           "qobuz-dl-go",
+		Short:         "A high performance Qobuz music downloader",
+		Long:          "Launch the interactive music downloader or run a command.",
+		Version:       version.Short(),
+		Args:          cobra.NoArgs,
+		RunE:          openTerminal,
+		SilenceErrors: true,
 	}
 
 	// Custom version template
 	rootCmd.SetVersionTemplate(fmt.Sprintf("%s\n", version.Full()))
 
 	var serveCmd = &cobra.Command{
-		Use:   "serve",
-		Short: "Start the web server",
-		Run: func(cmd *cobra.Command, args []string) {
+		Use:     "serve",
+		Short:   "Start the web server",
+		Args:    cobra.NoArgs,
+		PreRunE: validateLoginFlags,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := strconv.ParseUint(flagPort, 10, 16); err != nil {
+				return fmt.Errorf("invalid server port %q", flagPort)
+			}
 			client, _, err := setupClient(true)
 			if err != nil {
-				fmt.Printf("Startup Error: %v\n", err)
-				os.Exit(1)
+				return fmt.Errorf("startup error: %w", err)
 			}
 
 			eng := engine.New(client)
 			fmt.Printf("Starting Server on port %s...\n", flagPort)
-			server.Start(eng, flagPort)
+			return server.Start(eng, flagPort)
 		},
 	}
 	serveCmd.Flags().StringVarP(&flagPort, "port", "P", "8080", "Server port")
 
 	var dlCmd = &cobra.Command{
-		Use:   "dl [track_id/url]",
-		Short: "Download a track or album by ID or URL",
-		Args:  cobra.ExactArgs(1),
-		Run: func(cmd *cobra.Command, args []string) {
-			input := args[0]
+		Use:     "dl [track_id/url]",
+		Short:   "Download a track or album by ID or URL",
+		Args:    cobra.ExactArgs(1),
+		PreRunE: validateDownloadFlags,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			resType, id, err := downloadTarget(args[0])
+			if err != nil {
+				return err
+			}
 
 			// Setup Client
 			client, _, err := setupClient(false)
 			if err != nil {
 				fmt.Printf("Error: %v\n", err)
 				os.Exit(1)
-			}
-
-			// Parse Resource
-			resType, id, err := api.ParseURL(input)
-			if err != nil {
-				// Fallback to track ID if pure digits or simple string
-				resType = api.TypeTrack
-				id = input
 			}
 
 			fmt.Printf("Processing %s ID: %s\n", resType, id)
@@ -181,6 +215,7 @@ func newRootCommand() *cobra.Command {
 			}
 
 			fmt.Println("Work complete!")
+			return nil
 		},
 	}
 
@@ -193,14 +228,11 @@ func newRootCommand() *cobra.Command {
 	var updateCmd = &cobra.Command{
 		Use:   "update",
 		Short: "Update to the latest version",
+		Args:  cobra.NoArgs,
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			return updater.SetProxy(flagProxy)
+		},
 		Run: func(cmd *cobra.Command, args []string) {
-			// Configure proxy for updater if specified
-			if flagProxy != "" {
-				if err := updater.SetProxy(flagProxy); err != nil {
-					fmt.Printf("Warning: Failed to set proxy for update: %v\n", err)
-				}
-			}
-
 			fmt.Println("Checking for updates...")
 
 			// Use CDN unless --nocdn is specified
@@ -229,6 +261,9 @@ func newRootCommand() *cobra.Command {
 
 			// Download and apply update atomically
 			err = updater.DownloadAndApply(asset, result.ReleaseInfo.TagName, func(current, total int64) {
+				if total <= 0 {
+					return
+				}
 				percent := int(float64(current) / float64(total) * 100)
 				fmt.Printf("\r  Progress: %d%%", percent)
 			})
@@ -328,12 +363,16 @@ Search types:
   album   Search for albums (default)
   track   Search for tracks
   artist  Search for artists (lists their albums for selection)`,
-		Args: cobra.MinimumNArgs(1),
-		Run: func(cmd *cobra.Command, args []string) {
+		Args:    cobra.MinimumNArgs(1),
+		PreRunE: validateDownloadFlags,
+		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.Join(args, " ")
 			if len(strings.TrimSpace(query)) < 2 {
-				fmt.Println("Error: search query too short (minimum 2 characters)")
-				os.Exit(1)
+				return fmt.Errorf("search query too short (minimum 2 characters)")
+			}
+			searchType := strings.ToLower(flagSearchType)
+			if searchType != "album" && searchType != "track" && searchType != "artist" {
+				return fmt.Errorf("unknown search type %q (use album, track, or artist)", searchType)
 			}
 
 			// Setup client
@@ -348,8 +387,6 @@ Search types:
 				eng.SetConcurrency(flagThreads)
 			}
 
-			searchType := strings.ToLower(flagSearchType)
-
 			switch searchType {
 			case "album":
 				runAlbumSearch(client, eng, query)
@@ -357,10 +394,8 @@ Search types:
 				runTrackSearch(client, eng, query)
 			case "artist":
 				runArtistSearch(client, eng, query)
-			default:
-				fmt.Printf("Error: unknown search type %q (use album, track, or artist)\n", searchType)
-				os.Exit(1)
 			}
+			return nil
 		},
 	}
 
@@ -715,8 +750,10 @@ func showVersionInfo(output io.Writer) {
 		return
 	}
 
-	// Check for updates (use CDN by default for faster check)
-	result, err := updater.CheckForUpdate(true)
+	if err := updater.SetProxy(flagProxy); err != nil {
+		return
+	}
+	result, err := updater.CheckForUpdate(!flagNoCDN)
 	if err != nil {
 		// Silently ignore update check failures
 		return

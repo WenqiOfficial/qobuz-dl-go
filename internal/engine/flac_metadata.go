@@ -35,6 +35,9 @@ func ParseVorbisComment(data []byte) (*VorbisComment, error) {
 	}
 
 	// Vendor String
+	if vendorLen > uint32(buf.Len()) {
+		return nil, fmt.Errorf("failed to read vendor string: %w", io.ErrUnexpectedEOF)
+	}
 	vendorBytes := make([]byte, vendorLen)
 	if _, err := io.ReadFull(buf, vendorBytes); err != nil {
 		return nil, fmt.Errorf("failed to read vendor string: %w", err)
@@ -47,6 +50,10 @@ func ParseVorbisComment(data []byte) (*VorbisComment, error) {
 		return nil, fmt.Errorf("failed to read comment list length: %w", err)
 	}
 
+	// Every comment includes at least its four-byte length field.
+	if commentListLen > uint32(buf.Len()/4) {
+		return nil, fmt.Errorf("invalid comment count: %w", io.ErrUnexpectedEOF)
+	}
 	comments := make([]string, commentListLen)
 	for i := 0; i < int(commentListLen); i++ {
 		var commentLen uint32
@@ -54,6 +61,9 @@ func ParseVorbisComment(data []byte) (*VorbisComment, error) {
 			return nil, fmt.Errorf("failed to read comment length at index %d: %w", i, err)
 		}
 
+		if commentLen > uint32(buf.Len()) {
+			return nil, fmt.Errorf("failed to read comment string at index %d: %w", i, io.ErrUnexpectedEOF)
+		}
 		commentBytes := make([]byte, commentLen)
 		if _, err := io.ReadFull(buf, commentBytes); err != nil {
 			return nil, fmt.Errorf("failed to read comment string at index %d: %w", i, err)

@@ -43,7 +43,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: go.mod
 
       - name: Get version info
         id: version
@@ -126,7 +126,7 @@ jobs:
       - name: Create SHA256 checksums
         run: |
           cd artifacts
-          sha256sum *.zip *.tar.gz 2>/dev/null > checksums-sha256.txt || true
+          sha256sum *.zip *.tar.gz > checksums-sha256.txt
 
       - name: Create Release
         uses: softprops/action-gh-release@v2

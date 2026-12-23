@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -13,6 +14,26 @@ import (
 
 	"github.com/imroc/req/v3"
 )
+
+func TestPlayerRequestStopsWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		cancel()
+		select {
+		case <-request.Context().Done():
+		case <-time.After(3 * time.Second):
+			t.Error("cancellation did not reach the pending request")
+		}
+	}))
+	defer server.Close()
+	_, _, _, err := fetchPlayerCredentialsFromHosts(ctx, req.NewClient(), server.URL, server.URL, nil)
+	if !errors.Is(err, context.Canceled) || requests.Load() != 1 {
+		t.Fatalf("expected one canceled request, got %d, %v", requests.Load(), err)
+	}
+}
 
 func TestPlayerBundleObservation(t *testing.T) {
 	const script = "/* public player */\nconsole.log('hello');\n"
@@ -49,7 +70,7 @@ func TestPlayerBundleObservation(t *testing.T) {
 			defer server.Close()
 
 			var digests []string
-			_, _, _, err := fetchSecretCandidatesFromHost(req.NewClient(), server.URL, func(digest string) {
+			_, _, _, err := fetchSecretCandidatesFromHost(t.Context(), req.NewClient(), server.URL, func(digest string) {
 				digests = append(digests, digest)
 			})
 			if err == nil || requests.Load() != 2 {
@@ -103,7 +124,7 @@ func TestPlayerRateLimitStopsFallback(t *testing.T) {
 			}))
 			defer direct.Close()
 
-			_, _, _, err := fetchPlayerCredentialsFromHosts(req.NewClient(), proxy.URL, direct.URL, func(string) {
+			_, _, _, err := fetchPlayerCredentialsFromHosts(t.Context(), req.NewClient(), proxy.URL, direct.URL, func(string) {
 				t.Error("unexpected bundle digest for a rate-limited response")
 			})
 			var status *StatusError
@@ -172,7 +193,7 @@ func TestFetchSecretCandidatesOrdersAndDeduplicates(t *testing.T) {
 	defer server.Close()
 
 	var fingerprint string
-	appID, candidates, privateKey, err := fetchSecretCandidatesFromHost(req.NewClient(), server.URL, func(digest string) {
+	appID, candidates, privateKey, err := fetchSecretCandidatesFromHost(t.Context(), req.NewClient(), server.URL, func(digest string) {
 		fingerprint = digest
 	})
 	if err != nil {
@@ -230,7 +251,7 @@ func TestFetchSecretCandidatesSkipsInvalidAndDuplicateSecrets(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, candidates, _, err := fetchSecretCandidatesFromHost(req.NewClient(), server.URL, nil)
+	_, candidates, _, err := fetchSecretCandidatesFromHost(t.Context(), req.NewClient(), server.URL, nil)
 	if err != nil {
 		t.Fatalf("fetchSecretCandidatesFromHost() error = %v", err)
 	}

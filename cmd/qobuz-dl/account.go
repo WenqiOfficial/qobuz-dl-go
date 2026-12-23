@@ -28,15 +28,12 @@ func addAccountCommands(root *cobra.Command) {
 }
 
 func runLogin(cmd *cobra.Command, _ []string) error {
+	if err := validateLoginFlags(cmd, nil); err != nil {
+		return err
+	}
 	options := authOptions(false, true)
 	options.Input = cmd.InOrStdin()
 	options.Output = cmd.OutOrStdout()
-	if cmd.Flags().Changed("email") && strings.TrimSpace(options.Email) == "" {
-		return fmt.Errorf("--email requires an email address")
-	}
-	if cmd.Flags().Changed("token") && strings.TrimSpace(options.Token) == "" {
-		return fmt.Errorf("--token requires a token")
-	}
 	manager := newAuthManager(options)
 	var err error
 	if browser, _ := cmd.Flags().GetBool("oauth"); browser {

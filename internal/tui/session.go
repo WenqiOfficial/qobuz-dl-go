@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"time"
 
@@ -18,62 +19,81 @@ type loginMode int
 const (
 	restoreLogin loginMode = iota
 	manualLogin
+	tokenLogin
 	browserLogin
+	manageApp
 )
 
-func explain(err error) string {
+func (lang language) explain(err error) string {
+	var fileError *os.PathError
 	switch {
+	case errors.As(err, &fileError):
+		return lang.tr("文件写入失败")
 	case errors.Is(err, auth.ErrOAuthApp):
-		return "请配置已注册的 App ID 和 App Secret"
+		return lang.tr("请配置已注册的 App ID 和 App Secret")
 	case errors.Is(err, auth.ErrOAuthRedirect):
-		return "OAuth 回调地址无效"
+		return lang.tr("OAuth 回调地址无效")
 	case errors.Is(err, auth.ErrOAuthListen):
-		return "无法监听本机回调端口"
+		return lang.tr("无法监听本机回调端口")
 	case errors.Is(err, auth.ErrOAuthBrowser):
-		return "无法打开默认浏览器"
+		return lang.tr("无法打开默认浏览器")
 	case errors.Is(err, auth.ErrOAuthDenied):
-		return "浏览器授权已取消"
+		return lang.tr("浏览器授权已取消")
 	case errors.Is(err, context.DeadlineExceeded):
-		return "请求超时，请重试"
+		return lang.tr("请求超时，请重试")
 	case errors.Is(err, api.ErrRateLimited):
 		var status *api.StatusError
 		if errors.As(err, &status) && status.RetryAfter != nil {
-			return fmt.Sprintf("请求过于频繁，%.0f 秒后重试", math.Ceil(status.RetryAfter.Seconds()))
+			return fmt.Sprintf(lang.tr("请求过于频繁，%.0f 秒后重试"), math.Ceil(status.RetryAfter.Seconds()))
 		}
-		return "请求过于频繁，请稍后重试"
+		return lang.tr("请求过于频繁，请稍后重试")
 	case errors.Is(err, api.ErrAppIDRejected):
-		return "账户与 App ID 不匹配"
+		return lang.tr("账户与 App ID 不匹配")
 	case errors.Is(err, api.ErrInvalidSecret):
-		return "应用凭证验证失败"
+		return lang.tr("应用凭证验证失败")
 	case errors.Is(err, api.ErrBadCredentials):
-		return "邮箱或密码错误"
-	case errors.Is(err, api.ErrTokenInvalid), errors.Is(err, auth.ErrLoginRequired):
-		return "登录已过期"
+		return lang.tr("邮箱或密码错误")
+	case errors.Is(err, api.ErrTokenInvalid):
+		return lang.tr("Token 验证未通过")
+	case errors.Is(err, auth.ErrLoginRequired):
+		return lang.tr("需要重新登录")
 	case errors.Is(err, api.ErrForbidden):
-		return "账户或所在地区无权访问"
+		return lang.tr("账户或所在地区无权访问")
+	case errors.Is(err, api.ErrTransient):
+		return lang.tr("服务暂时不可用，请稍后重试")
 	case errors.Is(err, api.ErrNotFound):
-		return "找不到该资源"
+		return lang.tr("找不到该资源")
 	case errors.Is(err, api.ErrInvalidResponse):
-		return "响应异常，请检查代理设置"
+		return lang.tr("响应异常，请检查代理设置")
 	case errors.Is(err, context.Canceled):
-		return "已取消"
+		return lang.tr("已取消")
 	default:
-		return "连接失败，请检查网络或代理"
+		var status *api.StatusError
+		if errors.As(err, &status) {
+			return fmt.Sprintf(lang.tr("服务器拒绝请求 · HTTP %d"), status.Code)
+		}
+		return lang.tr("连接失败，请检查网络或代理")
 	}
 }
 
 func (ui *app) sessionLabel() string {
 	switch {
+	case ui.options.Email != "" || ui.options.Token != "":
+		return ui.tr("待登录")
+	case ui.check.token == expiredToken:
+		return ui.identity() + ui.tr(" · 需重新登录")
 	case ui.client != nil && !ui.persist:
-		return ui.identity() + " · 临时登录"
+		return ui.identity() + ui.tr(" · 临时登录")
 	case ui.client != nil:
-		return ui.identity() + " · 已登录"
+		return ui.identity() + ui.tr(" · 已登录")
 	case ui.readError:
-		return "账户文件异常"
-	case ui.user.UserToken != "" || (ui.user.Email != "" && ui.user.Password != ""):
-		return ui.identity() + " · 已保存"
+		return ui.tr("账户文件异常")
+	case ui.hasAccount() && !ui.persist:
+		return ui.identity() + ui.tr(" · 本次会话")
+	case ui.hasAccount():
+		return ui.identity() + ui.tr(" · 已保存")
 	default:
-		return "未登录"
+		return ui.tr("未登录")
 	}
 }
 
@@ -101,114 +121,138 @@ func (ui *app) wait(title string, work func() func()) {
 }
 
 func (ui *app) withLogin(next func()) {
-	if ui.client != nil {
+	if ui.client != nil && ui.check.token != expiredToken {
 		next()
 		return
 	}
 	options := ui.options
-	if options.Email != "" && options.Password == "" &&
-		(!strings.EqualFold(ui.user.Email, options.Email) || ui.user.Password == "") {
-		ui.password(options.Email, next)
+	if ui.needsPassword(options) {
+		ui.password(options, next)
 		return
 	}
 	if options.Email == "" && options.Token == "" && ui.user.UserToken == "" &&
 		(ui.user.Email == "" || (ui.user.Password == "" && options.Password == "")) {
-		ui.signIn("登录后继续", next)
+		ui.signIn(ui.tr("登录后继续"), next)
 		return
 	}
 	mode := restoreLogin
-	if options.Email != "" || options.Token != "" {
+	if options.Token != "" {
+		mode = tokenLogin
+	} else if options.Email != "" {
 		mode = manualLogin
 	}
 	ui.authenticate(options, mode, next)
 }
 
 func (ui *app) signIn(note string, next func()) {
-	ui.choose("登录 Qobuz", note,
-		row{"浏览器登录 · OAuth", "", func() { ui.browserLogin(next) }},
-		row{"邮箱和密码", "", func() {
-			ui.prompt("邮箱", "", ui.user.Email, false, func(value string) {
-				ui.password(strings.TrimSpace(value), next)
+	options := ui.options
+	options.Email, options.Password, options.Token = "", "", ""
+	ui.choose(ui.tr("登录 Qobuz"), note,
+		row{ui.tr("Token 登录"), "", func() { ui.popup = ui.credentials(options, tokenLogin, next) }},
+		row{ui.tr("邮箱和密码"), "", func() {
+			ui.prompt(ui.tr("邮箱"), "", "", false, func(value string) {
+				options.Email = strings.TrimSpace(value)
+				ui.password(options, next)
 			})
+			ui.popup.onBack = func() { ui.signIn(note, next) }
 		}},
-		row{"Token", "", func() {
-			ui.prompt("Token", "", "", true, func(value string) {
-				options := ui.options
-				options.Email, options.Password, options.Token = "", "", strings.TrimSpace(value)
-				if options.Token == "" {
-					ui.signIn("Token 为空", next)
-					return
-				}
-				ui.authenticate(options, manualLogin, next)
-			})
+		row{ui.tr("浏览器登录 · OAuth"), "", func() {
+			options.AppID, options.AppSecret = options.OAuthApp()
+			ui.popup = ui.credentials(options, browserLogin, next)
+			if options.AppID != "" && (options.AppSecret != "" || options.AppID == ui.user.AppID && ui.user.AppSecret != "") {
+				ui.submitCredentials()
+			}
 		}})
 }
 
-func (ui *app) browserLogin(next func()) {
-	options := ui.options
-	options.Email, options.Password, options.Token = "", "", ""
-	options.AppID, options.AppSecret = options.OAuthApp()
-	start := func(appID string) {
-		options.AppID = strings.TrimSpace(appID)
-		if options.AppSecret == "" && options.AppID == ui.user.AppID {
-			options.AppSecret = ui.user.AppSecret
-		}
-		if options.AppSecret != "" {
-			ui.authenticate(options, browserLogin, next)
-			return
-		}
-		ui.prompt("App Secret", "OAuth · "+options.AppID, "", true, func(value string) {
-			options.AppSecret = strings.TrimSpace(value)
-			ui.authenticate(options, browserLogin, next)
-		})
-	}
-	if options.AppID == "" {
-		ui.prompt("App ID", "已注册的 Qobuz 应用", "", false, start)
-		return
-	}
-	start(options.AppID)
+func (ui *app) needsPassword(options auth.Options) bool {
+	return options.Email != "" && options.Password == "" &&
+		(!strings.EqualFold(ui.user.Email, options.Email) || ui.user.Password == "")
 }
 
-func (ui *app) password(email string, next func()) {
-	ui.prompt("密码", email, "", true, func(password string) {
-		options := ui.options
-		options.Email, options.Password, options.Token = email, password, ""
+func (ui *app) password(options auth.Options, next func()) {
+	origin := ui.popup
+	ui.prompt(ui.tr("密码"), options.Email, "", true, func(password string) {
+		options.Password = password
+		ui.popup = origin
 		ui.authenticate(options, manualLogin, next)
 	})
+	ui.popup.onBack = func() {
+		if origin != nil {
+			ui.popup = origin
+		} else {
+			ui.signIn("", next)
+		}
+	}
 }
 
 func (ui *app) useSession(manager *auth.Manager, save bool) {
 	ui.options.Email, ui.options.Password, ui.options.Token = "", "", ""
+	ui.options.AppID, ui.options.AppSecret = "", ""
 	if save && manager.SavePrepared() != nil {
 		save = false
 	}
 	ui.client, ui.user, ui.persist = manager.Client(), *manager.Account(), save
+	ui.check = checkResult(manager, nil)
+	if manager.State() == auth.StateUnauthenticated {
+		ui.client = nil
+	}
 	ui.clientUsed = false
 }
 
 func (ui *app) authenticate(options auth.Options, mode loginMode, next func()) {
+	origin := ui.popup
+	missingID := options.AppSecret != "" && options.AppID == "" && ui.user.AppID == ""
+	if origin == nil && (mode == tokenLogin || missingID) {
+		origin = ui.credentials(options, mode, next)
+	}
+	if missingID {
+		origin.invalidField(appIDField, ui.tr("请输入匹配的 App ID"))
+		ui.popup = origin
+		return
+	}
 	manager := ui.manager(options)
-	browser := mode == browserLogin
-	title := "正在验证账户"
-	if browser {
-		title = "等待浏览器授权"
+	title := ui.tr("正在验证账户")
+	if mode == browserLogin {
+		title = ui.tr("等待浏览器授权")
+	} else if mode == manageApp {
+		title = ui.tr("正在验证应用凭证")
 	}
 	ctx, cancel := context.WithCancel(ui.ctx)
 	ui.wait(title, func() func() {
 		defer cancel()
-		var user *config.Account
 		var err error
-		if browser {
-			_, user, err = manager.PrepareOAuth(ctx)
-		} else {
-			_, user, err = manager.Prepare()
+		switch mode {
+		case browserLogin:
+			_, _, err = manager.PrepareOAuth(ctx)
+		case manageApp:
+			err = manager.CheckCredentials(ctx)
+		default:
+			_, _, err = manager.PrepareContext(ctx)
 		}
 		return func() {
 			if err != nil {
-				if browser || errors.Is(err, auth.ErrLoginRequired) || errors.Is(err, api.ErrBadCredentials) || errors.Is(err, api.ErrTokenInvalid) {
-					ui.signIn(explain(err), next)
+				if mode == restoreLogin {
+					ui.check = checkResult(manager, err)
+				}
+				if mode == manualLogin && errors.Is(err, api.ErrBadCredentials) {
+					options.Password = ""
+					ui.popup = origin
+					ui.password(options, next)
+					ui.popup.note = ui.tr("邮箱或密码错误 · ") + options.Email
+				} else if origin != nil && origin.form != nil {
+					ui.popup = origin
+					origin.credentialError(err, ui.language)
+				} else if errors.Is(err, api.ErrAppIDRejected) || errors.Is(err, api.ErrInvalidSecret) {
+					if mode == restoreLogin && ui.user.UserToken != "" {
+						options.Token, mode = ui.user.UserToken, tokenLogin
+					}
+					ui.popup = ui.credentials(options, mode, next)
+					ui.popup.credentialError(err, ui.language)
+				} else if errors.Is(err, auth.ErrLoginRequired) || errors.Is(err, api.ErrBadCredentials) || errors.Is(err, api.ErrTokenInvalid) {
+					ui.signIn(ui.explain(err), next)
 				} else {
-					ui.notify(explain(err))
+					ui.notify(ui.explain(err))
 				}
 				return
 			}
@@ -217,55 +261,113 @@ func (ui *app) authenticate(options auth.Options, mode loginMode, next func()) {
 				next()
 				ui.startNext()
 				if save && !ui.persist {
-					ui.notify("保存失败，本次登录仅在当前窗口有效")
+					ui.notify(ui.tr("保存失败，本次登录仅在当前窗口有效"))
 				}
 			}
-			if mode != restoreLogin && options.Save && !ui.readError {
-				ui.choose("登录成功", user.Email, row{"记住此账户", "", func() { use(true) }},
-					row{"仅本次使用", "", func() { use(false) }})
-			} else {
-				use(!ui.readError && options.Save && mode == restoreLogin && ui.persist)
+			canSave := options.Save && !ui.readError
+			if mode == restoreLogin {
+				use(canSave && ui.persist)
+				return
+			}
+			if !canSave || mode == manageApp && !ui.persist && ui.hasAccount() {
+				use(false)
+				return
+			}
+			title, detail, label := ui.tr("登录成功"), manager.Account().Email, ui.tr("记住此账户")
+			if mode == manageApp {
+				title, detail, label = ui.tr("验证通过"), ui.maskedAppID(manager.Client().AppID), ui.tr("保存应用凭证")
+			}
+			ui.choose(title, detail, row{label, "", func() { use(true) }},
+				row{ui.tr("仅本次使用"), "", func() { use(false) }})
+			if origin != nil && origin.form != nil {
+				ui.popup.onBack = func() { ui.popup = origin }
 			}
 		}
 	})
 	ui.popup.cancel = cancel
-	if browser {
+	if origin != nil && origin.form != nil {
+		ui.popup.onBack = func() {
+			ui.popup = origin
+			origin.note = ui.tr("已取消验证")
+		}
+	}
+	if mode == browserLogin {
 		ui.popup.note = "www.qobuz.com"
 		ui.popup.deadline = time.Now().Add(auth.OAuthTimeout)
 	}
 }
 
+func (ui *app) hasAccount() bool {
+	return ui.client != nil || ui.user.UserToken != "" || ui.user.Email != "" && ui.user.Password != ""
+}
+
 func (ui *app) accountRows() []row {
-	login := "登录"
-	if ui.client != nil || ui.user.UserToken != "" || ui.user.Password != "" {
-		login = "切换账户"
-	}
-	items := []row{
-		{login, "浏览器 / 邮箱 / Token", func() {
+	ready := func() { ui.notify(ui.sessionLabel()) }
+	guard := func(action func()) func() {
+		return func() {
 			if ui.pending() != nil {
-				ui.notify("请先完成或取消下载任务")
+				ui.notify(ui.tr("请先完成或取消下载任务"))
 				return
 			}
-			if ui.options.Email != "" || ui.options.Token != "" {
-				ui.withLogin(func() { ui.notify(ui.sessionLabel()) })
-				return
-			}
-			ui.signIn("", func() { ui.notify(ui.sessionLabel()) })
-		}},
-		{"检查连接", ui.route(), ui.diagnose},
-	}
-	if login == "切换账户" {
-		label := "退出登录"
-		if !ui.persist {
-			label = "结束本次会话"
+			action()
 		}
-		items = append(items, row{label, ui.identity(), func() {
-			if ui.pending() != nil {
-				ui.notify("请先完成或取消下载任务")
+	}
+	startup := ui.options.Email != "" || ui.options.Token != ""
+	var items []row
+	if ui.pending() != nil && ui.client == nil {
+		items = append(items, row{ui.tr("登录并继续下载"), "", func() { ui.withLogin(ui.startNext) }})
+	} else if !ui.hasAccount() || startup {
+		items = append(items, row{ui.tr("登录"), "", guard(func() {
+			if startup {
+				ui.withLogin(ready)
 				return
 			}
-			ui.choose(label, ui.identity(), row{"返回", "", nil}, row{label, "", ui.logout})
-		}})
+			ui.signIn("", ready)
+		})})
+	}
+	manageLabel := ui.tr("管理应用凭证")
+	if startup {
+		manageLabel = ui.tr("高级登录选项")
+	}
+	items = append(items, row{ui.tr("检查连接"), "", ui.diagnose},
+		row{manageLabel, "", guard(func() {
+			options := ui.options
+			if options.Token != "" {
+				ui.popup = ui.credentials(options, tokenLogin, ready)
+				ui.popup.form.expanded = true
+				ui.popup.focusControl(appIDField)
+				return
+			}
+			if options.Email != "" {
+				ui.popup = ui.credentials(options, manualLogin, ready)
+				return
+			}
+			options.Password = ""
+			ui.popup = ui.credentials(options, manageApp, func() { ui.notify(ui.tr("已更新应用凭证")) })
+		})})
+	if ui.hasAccount() && !startup {
+		items = append(items, row{ui.tr("重新登录"), "", guard(func() {
+			options := ui.options
+			if ui.user.Email != "" && ui.user.Password != "" {
+				options.Email = ui.user.Email
+				ui.authenticate(options, manualLogin, ready)
+				return
+			}
+			options.Token = ui.user.UserToken
+			ui.popup = ui.credentials(options, tokenLogin, ready)
+		})})
+	}
+	if ui.hasAccount() || startup {
+		items = append(items, row{ui.tr("切换账户"), "", guard(func() { ui.signIn(ui.tr("使用其他账户"), ready) })})
+	}
+	if ui.hasAccount() && !startup {
+		label := ui.tr("退出登录")
+		if !ui.persist {
+			label = ui.tr("结束本次会话")
+		}
+		items = append(items, row{label, "", guard(func() {
+			ui.choose(label, ui.identity(), row{ui.tr("返回"), "", nil}, row{label, "", ui.logout})
+		})})
 	}
 	return items
 }
@@ -274,38 +376,86 @@ func (ui *app) logout() {
 	if ui.persist {
 		manager := auth.NewManager(auth.Options{Save: true})
 		if _, err := manager.Logout(); err != nil {
-			ui.notify("退出失败，请检查账户文件权限")
+			ui.notify(ui.tr("退出失败，请检查账户文件权限"))
 			return
 		}
 		ui.user = *manager.Account()
+	} else if ui.options.Save && !ui.readError {
+		saved, err := config.LoadAccount()
+		if err != nil {
+			ui.notify(ui.tr("无法读取已保存的账户"))
+			return
+		}
+		ui.user = *saved
 	} else {
 		ui.user = config.Account{AppID: ui.user.AppID, AppSecret: ui.user.AppSecret}
 	}
 	ui.client = nil
+	ui.check = accountCheck{}
 	ui.options.Email, ui.options.Password, ui.options.Token = "", "", ""
-	ui.persist = ui.options.Save
+	ui.persist = ui.options.Save && !ui.readError
 	ui.current().selected = 0
-	ui.notify("已退出登录")
+	ui.notify(ui.sessionLabel())
+}
+
+const expiredToken = "未通过"
+
+type accountCheck struct {
+	token, application, appID string
+	checkedAt                 time.Time
+}
+
+func checkResult(manager *auth.Manager, err error) accountCheck {
+	result := accountCheck{checkedAt: time.Now()}
+	if client := manager.Client(); client != nil {
+		result.appID = client.AppID
+	}
+	switch manager.State() {
+	case auth.StateTokenValid, auth.StateAuthenticated:
+		result.token, result.application = "有效", "有效"
+	case auth.StateUnauthenticated:
+		result.application = "有效"
+	case auth.StateSecretValid:
+		result.application = "有效"
+		if errors.Is(err, api.ErrTokenInvalid) || errors.Is(err, auth.ErrLoginRequired) || errors.Is(err, api.ErrBadCredentials) {
+			result.token = expiredToken
+		} else if errors.Is(err, api.ErrAppIDRejected) {
+			result.token = "应用不匹配"
+		} else if err != nil {
+			result.token = "未确认"
+		}
+	default:
+		result.application = "未确认"
+		if errors.Is(err, api.ErrInvalidSecret) {
+			result.application = "密钥无效"
+		} else if errors.Is(err, api.ErrAppIDRejected) {
+			result.application = "ID 被拒绝"
+		}
+	}
+	return result
 }
 
 func (ui *app) diagnose() {
 	manager := ui.manager(ui.options)
-	token := ui.user.UserToken
-	if ui.options.Token != "" {
-		token = ui.options.Token
-	}
-	ui.wait("正在检查连接", func() func() {
-		_, _, err := manager.PrepareDiagnostics()
-		report := "应用凭证有效"
-		if err == nil && token != "" {
-			_, err = manager.ValidateUserToken(token)
-			report = "应用凭证和账户均有效"
-		}
+	previous := ui.client
+	ctx, cancel := context.WithCancel(ui.ctx)
+	ui.wait(ui.tr("正在检查连接"), func() func() {
+		defer cancel()
+		err := manager.CheckCredentials(ctx)
 		return func() {
-			if err != nil {
-				report = explain(err)
+			if previous != ui.client {
+				ui.notify(ui.tr("会话已变化，请重新检查"))
+				return
 			}
-			ui.choose("连接检查", report, row{"完成", "", nil})
+			ui.check = checkResult(manager, err)
+			if err != nil {
+				ui.notify(ui.explain(err))
+			} else if ui.check.token == "" {
+				ui.notify(ui.tr("应用凭证有效"))
+			} else {
+				ui.notify(ui.tr("应用凭证和 Token 均有效"))
+			}
 		}
 	})
+	ui.popup.cancel = cancel
 }

@@ -36,7 +36,7 @@ func TestPrepareRejectedExplicitTokenOnlyRefreshesSavedSession(t *testing.T) {
 					writer.WriteHeader(http.StatusUnauthorized)
 				case "/user/login":
 					query := request.URL.Query()
-					if query.Get("user_auth_token") == test.token {
+					if request.Header.Get("X-User-Auth-Token") == test.token {
 						validations.Add(1)
 						writer.WriteHeader(http.StatusUnauthorized)
 						_, _ = io.WriteString(writer, `{"message":"Invalid user auth token"}`)
@@ -110,7 +110,7 @@ func TestPrepareNewTokenIgnoresAnotherTokensIssuingApp(t *testing.T) {
 			writer.WriteHeader(http.StatusUnauthorized)
 		case "/user/login":
 			logins.Add(1)
-			if request.Header.Get("X-App-Id") != "current-app" || request.URL.Query().Get("user_auth_token") != "other-token" {
+			if request.Header.Get("X-App-Id") != "current-app" || request.Header.Get("X-User-Auth-Token") != "other-token" {
 				t.Error("new token used a different session's issuing app")
 			}
 			writer.WriteHeader(http.StatusUnauthorized)
@@ -158,7 +158,7 @@ func TestPrepareTokenKeepsCredentialsOnlyForVerifiedAccount(t *testing.T) {
 				case "/track/getFileUrl":
 					writer.WriteHeader(http.StatusUnauthorized)
 				case "/user/login":
-					if request.URL.Query().Get("user_auth_token") != test.token {
+					if request.Header.Get("X-User-Auth-Token") != test.token {
 						t.Error("expected the selected token")
 					}
 					response := api.LoginResponse{UserAuthToken: "rotated-token"}

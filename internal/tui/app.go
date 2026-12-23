@@ -50,6 +50,8 @@ type dialog struct {
 	choices     []row
 	selected    int
 	field       *editor
+	form        *credentialForm
+	onBack      func()
 	waiting     bool
 	cancel      context.CancelFunc
 	deadline    time.Time
@@ -65,8 +67,10 @@ type editor struct {
 }
 
 type app struct {
+	language
 	canvas                   tcell.CellBuffer
 	screen                   tcell.Screen
+	syncPending              bool
 	ctx                      context.Context
 	events                   chan func()
 	stack                    []*view
@@ -81,6 +85,7 @@ type app struct {
 	user             config.Account
 	client           *api.Client
 	clientUsed       bool
+	check            accountCheck
 	persist          bool
 	readError        bool
 	prefs            config.Config
@@ -123,7 +128,10 @@ func (ui *app) load() {
 	prefs, err := config.LoadConfig()
 	if err != nil {
 		prefs = &config.Config{}
-		ui.notify("配置读取失败，已使用默认设置")
+	}
+	ui.language = resolveLanguage(prefs.Language, systemLocale)
+	if err != nil {
+		ui.notify(ui.tr("配置读取失败，已使用默认设置"))
 	}
 	if prefs.Output == "" {
 		prefs.Output = "."
@@ -146,7 +154,7 @@ func (ui *app) load() {
 	saved, err := config.LoadAccount()
 	if err != nil {
 		ui.readError = true
-		ui.notify("账户文件读取失败，仅可临时登录")
+		ui.notify(ui.tr("账户文件读取失败，仅可临时登录"))
 	} else {
 		ui.user = *saved
 	}
@@ -184,7 +192,8 @@ func (ui *app) run() error {
 			case *tcell.EventPaste:
 				ui.pasting = event.Start()
 			case *tcell.EventResize:
-				ui.screen.Sync()
+				// Repaint the new layout, not the old buffer at the new size.
+				ui.syncPending = true
 			case *tcell.EventError:
 				return event
 			}
@@ -195,7 +204,7 @@ func (ui *app) run() error {
 			if expired {
 				ui.message = ""
 			}
-			if !expired && ui.active == nil && !ui.current().loading && (ui.popup == nil || !ui.popup.waiting) && !ui.installing {
+			if !expired && ui.active == nil && !ui.current().loading && (ui.popup == nil || (!ui.popup.waiting && ui.popup.deadline.IsZero())) && !ui.installing {
 				continue
 			}
 			ui.frame++
@@ -230,11 +239,14 @@ func (ui *app) push(target page) *view {
 }
 
 func (ui *app) back() {
-	if ui.popup != nil {
-		if cancel := ui.popup.cancel; cancel != nil {
-			cancel()
-		}
+	if popup := ui.popup; popup != nil {
 		ui.popup = nil
+		if popup.cancel != nil {
+			popup.cancel()
+		}
+		if popup.onBack != nil {
+			popup.onBack()
+		}
 		return
 	}
 	if len(ui.stack) > 1 {
@@ -265,7 +277,7 @@ func (ui *app) showTasks() {
 
 func (ui *app) quit() {
 	if ui.installing {
-		ui.notify("更新安装中")
+		ui.notify(ui.tr("更新安装中"))
 		return
 	}
 	if ui.popup != nil && ui.popup.cancel != nil {
@@ -276,8 +288,8 @@ func (ui *app) quit() {
 		ui.done = true
 		return
 	}
-	ui.choose("还有下载任务", pending.name(), row{"继续下载", "", nil},
-		row{"取消任务并退出", "", func() { ui.done = true }})
+	ui.choose(ui.tr("还有下载任务"), pending.name(ui.language), row{ui.tr("继续下载"), "", nil},
+		row{ui.tr("取消任务并退出"), "", func() { ui.done = true }})
 }
 
 func (ui *app) choose(title, note string, choices ...row) {
@@ -285,9 +297,14 @@ func (ui *app) choose(title, note string, choices ...row) {
 }
 
 func (ui *app) prompt(title, note, initial string, hidden bool, submit func(string)) {
+	field := newEditor(initial, hidden)
+	field.submit = submit
+	ui.popup = &dialog{title: title, note: note, field: field}
+}
+
+func newEditor(initial string, hidden bool) *editor {
 	content := []rune(initial)
-	ui.popup = &dialog{title: title, note: note,
-		field: &editor{text: content, cursor: len(content), selected: len(content) > 0, hidden: hidden, submit: submit}}
+	return &editor{text: content, cursor: len(content), selected: len(content) > 0, hidden: hidden}
 }
 
 func (ui *app) activate(index int) {
@@ -313,6 +330,10 @@ func (ui *app) activate(index int) {
 
 func (ui *app) move(delta int) {
 	if ui.popup != nil {
+		if ui.popup.form != nil {
+			ui.popup.moveControl(delta)
+			return
+		}
 		count := len(ui.popup.choices)
 		if count > 0 {
 			ui.popup.selected = (ui.popup.selected + delta + count) % count
@@ -335,6 +356,9 @@ func (ui *app) key(event *tcell.EventKey) {
 	}
 	if ui.pasting {
 		if ui.popup != nil && ui.popup.field != nil && key == tcell.KeyRune {
+			if ui.popup.form != nil {
+				ui.popup.note = ""
+			}
 			ui.popup.field.insert(event.Rune())
 		}
 		return
@@ -343,8 +367,16 @@ func (ui *app) key(event *tcell.EventKey) {
 		ui.quit()
 		return
 	}
+	if key == tcell.KeyCtrlL {
+		ui.syncPending = true
+		return
+	}
 	if key == tcell.KeyEscape {
 		ui.back()
+		return
+	}
+	if ui.popup != nil && ui.popup.form != nil {
+		ui.credentialKey(event)
 		return
 	}
 	if ui.popup != nil && ui.popup.field != nil {
@@ -456,7 +488,9 @@ func (ui *app) edit(event *tcell.EventKey) {
 		}
 	case tcell.KeyEnter:
 		if len(field.text) == 0 || (!field.hidden && strings.TrimSpace(string(field.text)) == "") {
-			ui.popup.note = "请输入内容"
+			if field.tab == nil {
+				ui.popup.note = ui.tr("请输入内容")
+			}
 			return
 		}
 		ui.popup = nil
@@ -506,9 +540,9 @@ func qualityName(id int) string {
 
 func (ui *app) route() string {
 	if ui.options.DisableProxySite || ui.prefs.NoCDN {
-		return "直连"
+		return ui.tr("直连")
 	}
-	return "内置反代"
+	return ui.tr("内置反代")
 }
 
 func (ui *app) identity() string {
@@ -516,7 +550,7 @@ func (ui *app) identity() string {
 		return email
 	}
 	if ui.user.UserID > 0 {
-		return fmt.Sprintf("用户 %d", ui.user.UserID)
+		return fmt.Sprintf(ui.tr("用户 %d"), ui.user.UserID)
 	}
 	return "Qobuz"
 }

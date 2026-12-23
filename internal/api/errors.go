@@ -117,8 +117,12 @@ func responseError(resp *req.Response, endpoint string) error {
 	}
 	if endpoint == "user/login" && resp.Request != nil {
 		decoded, _ := url.QueryUnescape(message)
-		for _, key := range []string{"email", "password", "user_auth_token"} {
-			value := resp.Request.QueryParams.Get(key)
+		for _, value := range []string{
+			resp.Request.QueryParams.Get("email"),
+			resp.Request.QueryParams.Get("password"),
+			resp.Request.QueryParams.Get("user_auth_token"),
+			resp.Request.Headers.Get("X-User-Auth-Token"),
+		} {
 			if value != "" && (strings.Contains(message, value) ||
 				strings.Contains(decoded, value) || strings.Contains(message, url.QueryEscape(value))) {
 				statusErr.Message = http.StatusText(resp.StatusCode)
@@ -127,11 +131,17 @@ func responseError(resp *req.Response, endpoint string) error {
 		}
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		if values := resp.Header.Values("Retry-After"); len(values) == 1 {
-			statusErr.RetryAfter = parseRetryAfter(values[0], time.Now())
-		}
+		statusErr.RetryAfter = RetryAfter(resp.Header)
 	}
 	return statusErr
+}
+
+// RetryAfter returns the delay requested by a single valid Retry-After header.
+func RetryAfter(header http.Header) *time.Duration {
+	if values := header.Values("Retry-After"); len(values) == 1 {
+		return parseRetryAfter(values[0], time.Now())
+	}
+	return nil
 }
 
 func parseRetryAfter(value string, now time.Time) *time.Duration {
@@ -204,9 +214,9 @@ func classifyStatus(code int, message, endpoint string) ErrorKind {
 	}
 }
 
-func invalidResponseError(endpoint, message string) error {
+func invalidResponseError(code int, endpoint, message string) error {
 	return &StatusError{
-		Code:     http.StatusOK,
+		Code:     code,
 		Message:  message,
 		Endpoint: endpoint,
 		Kind:     ErrorKindInvalidResponse,
@@ -224,9 +234,10 @@ func isTransportOrServerError(err error) bool {
 func preventsQualityFallback(err error) bool {
 	var statusErr *StatusError
 	if !errors.As(err, &statusErr) {
-		return false
+		return true
 	}
-	if statusErr.Kind == ErrorKindInvalidSecret || statusErr.Kind == ErrorKindAppIDRejected {
+	if statusErr.Kind == ErrorKindInvalidSecret || statusErr.Kind == ErrorKindAppIDRejected ||
+		statusErr.Kind == ErrorKindInvalidResponse || statusErr.Kind == ErrorKindTransient {
 		return true
 	}
 	return statusErr.Code == http.StatusUnauthorized ||

@@ -77,6 +77,21 @@ keys stay out of account storage and diagnostic output.
 Live testing still needs a registered app to verify callback support,
 form exchange, and whether the provider enforces PKCE.
 
+## Terminal account center
+
+The terminal prepares sign-ins and app credential edits on a copy of the
+current account with automatic saving disabled. An error or cancellation
+discards that attempt. A completed check can only update the active session
+after the UI accepts its result. A temporary session never writes its
+credentials during queue validation or an app credential edit.
+
+`Manager.CheckCredentials` validates the proposed app and, when present, the
+current token without password fallback. Changing the App ID still requires
+checking the original token before accepting the new binding. With a pending
+`--email` login, diagnostics only check the app. An app-only configuration
+can be saved while signed out. The connection check displays its results
+without adopting the prepared client or saving the account.
+
 ## Secret validation
 
 Secret validation sends a signed `track/getFileUrl` request for a known track.
@@ -85,7 +100,8 @@ test track.
 
 | Result | Classification | Action |
 | --- | --- | --- |
-| 200 | Valid secret | Continue. |
+| 200 with a JSON media URL (HTTP or HTTPS) | Valid secret | Continue. |
+| 200 with HTML, malformed JSON or an invalid URL | Invalid response | Report the response problem without rotating credentials. |
 | 400 with `Invalid Request Signature` | Invalid secret | Refresh bundle credentials and retry once. |
 | 401 | Valid secret, missing/expired user token | Continue to token validation; do not refresh the secret. |
 | 401 with an App ID rejection message | Inconclusive App ID failure | Report the mismatch; do not rotate the secret. |
@@ -97,8 +113,17 @@ test track.
 
 ## Token and login validation
 
-Token validation calls `user/login` with `user_auth_token` and the current App
-ID. A successful response must be JSON with a non-empty `user_auth_token`.
+Token validation follows the session restore flow in the
+[Qobuz web player 8.4.1-b002](https://play.qobuz.com/resources/8.4.1-b002/bundle.js).
+It sends `POST user/login` with the form field `extra=partner`, the selected
+token in `X-User-Auth-Token` and the App ID in `X-App-Id`. The token never
+appears in the login URL. Login requests do not follow redirects or inherit
+an earlier session's token. The password login path is separate.
+
+A generic 401 mentioning a password on a token-only request indicates
+rejection, not a confirmed expiry, wrong password or App ID mismatch.
+An accepted signature does not establish that a token belongs to that app.
+A successful response must be JSON with a non-empty `user_auth_token`.
 When a user supplies a different token, the CLI carries a saved password across
 only if the response identifies the same account. It compares user IDs when
 both are available. If either ID is missing, it compares email addresses.
@@ -107,10 +132,10 @@ both are available. If either ID is missing, it compares email addresses.
 | --- | --- | --- |
 | 200 with non-empty token | Authenticated | Store the token and its issuing App ID. |
 | 200 HTML/non-JSON or empty token | Invalid response | Report a proxy/upstream response problem; do not rotate secrets. |
-| 401 for the saved token | Invalid token | Sign in again with the saved password or prompt for credentials. |
-| 401 for a different token supplied with `--token` | Invalid token | Report the failure and preserve the saved account. |
+| 401 for the saved token | Token rejected | Sign in again with the saved password or prompt for credentials. |
+| 401 for a different token supplied with `--token` | Token rejected | Report the failure and preserve the saved account. |
 | 401 password login | Bad credentials | Report incorrect email/password; do not retry through another host. |
-| 400/401 App ID rejection | App ID mismatch | Retry once with the saved issuing App ID when available. Skip a binding known to belong to a different token. |
+| 400/401 App ID rejection | App ID mismatch | With automatic credentials, retry once with the token's saved issuing app and verify its secret before adopting it. Skip bindings for a different token. |
 | 403 | Forbidden | Report the account/region restriction; do not refresh credentials. |
 | 429 | Rate limited | Return the error with the server's wait time, if available. Each password or token login makes a single attempt on this response. |
 | 5xx or transport failure | Temporary failure | A proxy login may retry once against the direct API. |

@@ -31,6 +31,8 @@ func TestValidateSecretDetailedStatusMatrix(t *testing.T) {
 		wantKind   ErrorKind
 	}{
 		{name: "success", statusCode: http.StatusOK, body: `{"url":"https://example.com/track"}`, want: SecretStatusValid},
+		{name: "empty response", statusCode: http.StatusOK, body: `{}`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
+		{name: "proxy page", statusCode: http.StatusOK, body: `<html>upstream error</html>`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
 		{name: "bad signature", statusCode: http.StatusBadRequest, body: `{"status":"error","code":400,"message":"Invalid Request Signature"}`, want: SecretStatusInvalid, wantKind: ErrorKindInvalidSecret},
 		{name: "authentication required", statusCode: http.StatusUnauthorized, body: `{"status":"error","code":401,"message":"User authentication is required"}`, want: SecretStatusValid},
 		{name: "subscription forbidden", statusCode: http.StatusForbidden, body: `{"message":"Forbidden"}`, want: SecretStatusValid},
@@ -114,6 +116,7 @@ func TestLoginRejectsNonJSONAndEmptyToken(t *testing.T) {
 		{name: "html", contentType: "text/html", body: `<html><body>proxy error</body></html>`},
 		{name: "json html", contentType: "application/json", body: `<html><body>proxy error</body></html>`},
 		{name: "empty token", contentType: "application/json", body: `{"user_auth_token":"","user":{"id":1}}`},
+		{name: "unusable token", contentType: "application/json", body: `{"user_auth_token":"first\r\nsecond"}`},
 	}
 
 	for _, test := range tests {
@@ -137,36 +140,65 @@ func TestLoginRejectsNonJSONAndEmptyToken(t *testing.T) {
 }
 
 func TestLoginWithTokenAndClearsInvalidToken(t *testing.T) {
-	var queryToken string
-	var requestHeader string
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		queryToken = request.URL.Query().Get("user_auth_token")
-		requestHeader = request.Header.Get("X-User-Auth-Token")
+		if request.Method != http.MethodPost || request.URL.Path != "/user/login" || request.URL.RawQuery != "" {
+			t.Error("expected POST user/login without query parameters")
+		}
+		if request.Header.Get("X-App-Id") != "test-app-id" || len(request.Header.Values("X-User-Auth-Token")) != 1 {
+			t.Error("expected App ID and a single user token header")
+		}
+		if request.PostFormValue("extra") != "partner" || len(request.PostForm) != 1 {
+			t.Error("expected only extra=partner in the login form")
+		}
+		token := request.Header.Get("X-User-Auth-Token")
 		writer.Header().Set("Content-Type", "application/json")
-		if queryToken == "expired" {
+		if token == "expired" {
 			writer.WriteHeader(http.StatusUnauthorized)
-			_, _ = writer.Write([]byte(`{"message":"Invalid user auth token"}`))
+			_, _ = writer.Write([]byte(`{"message":"Invalid email/password combination"}`))
 			return
+		}
+		if token != "saved_token-+" {
+			t.Error("token changed in transit")
 		}
 		_, _ = writer.Write([]byte(`{"user_auth_token":"fresh-token","user":{"id":42,"email":"user@example.com"}}`))
 	}))
 	defer server.Close()
 
 	client := newTestClient(server.URL)
-	result, err := client.LoginWithToken("saved-token")
+	result, err := client.LoginWithToken("saved_token-+")
 	if err != nil || result.UserAuthToken != "fresh-token" || client.UserToken != "fresh-token" {
 		t.Fatalf("result = %#v, error = %v, token = %q", result, err, client.UserToken)
 	}
-	if queryToken != "saved-token" || requestHeader != "" {
-		t.Fatalf("query token = %q, header = %q; stale token must not be sent", queryToken, requestHeader)
+	if client.HTTP.Headers.Get("X-User-Auth-Token") != "fresh-token" {
+		t.Fatal("login did not set the session for subsequent requests")
 	}
 
 	_, err = client.LoginWithToken("expired")
-	if !errors.Is(err, ErrTokenInvalid) {
-		t.Fatalf("error = %v; want ErrTokenInvalid", err)
+	if !errors.Is(err, ErrTokenInvalid) || strings.Contains(err.Error(), "password") {
+		t.Fatalf("error = %v; want token rejection without a password error", err)
 	}
 	if client.UserToken != "" || client.HTTP.Headers.Get("X-User-Auth-Token") != "" {
 		t.Fatalf("token/header = %q/%q; want cleared", client.UserToken, client.HTTP.Headers.Get("X-User-Auth-Token"))
+	}
+}
+
+func TestTokenLoginDoesNotFollowRedirect(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		if request.URL.Path == "/user/login" {
+			http.Redirect(writer, request, "/other", http.StatusTemporaryRedirect)
+			return
+		}
+		t.Error("redirect target received a login request")
+	}))
+	defer server.Close()
+
+	client := newTestClient(server.URL)
+	client.SetUserToken("existing-session")
+	_, err := client.LoginWithToken("new-token")
+	if !errors.Is(err, ErrInvalidResponse) || requests.Load() != 1 || client.HTTP.Headers.Get("X-User-Auth-Token") != "existing-session" {
+		t.Fatalf("expected a single rejected redirect without replacing the session, got %v", err)
 	}
 }
 
@@ -249,7 +281,8 @@ func TestLoginErrorsKeepCredentialsOutOfDiagnostics(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				writer.Header().Set("Retry-After", "8")
 				writer.WriteHeader(http.StatusTooManyRequests)
-				_ = json.NewEncoder(writer).Encode(map[string]string{"message": "100% of quota used for " + request.URL.RequestURI()})
+				detail := request.URL.RequestURI() + request.Header.Get("X-User-Auth-Token")
+				_ = json.NewEncoder(writer).Encode(map[string]string{"message": "100% of quota used for " + detail})
 			}))
 			t.Cleanup(server.Close)
 			client := newTestClient(server.URL)
@@ -282,8 +315,8 @@ func TestLoginErrorsKeepCredentialsOutOfDiagnostics(t *testing.T) {
 	}
 }
 
-func TestQualityFallbackStopsOnAuthAndRateLimitErrors(t *testing.T) {
-	for _, statusCode := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests} {
+func TestQualityFallbackStopsOnInvalidResponseOrServiceFailure(t *testing.T) {
+	for _, statusCode := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusBadGateway} {
 		t.Run(fmt.Sprintf("status_%d", statusCode), func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -358,6 +391,35 @@ func TestAPIErrorsExposeEndpointAndStatus(t *testing.T) {
 	var statusErr *StatusError
 	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusNotFound || statusErr.Endpoint != "track/get" || statusErr.Message != "Track not found" {
 		t.Fatalf("error = %#v; want structured not-found error", err)
+	}
+}
+
+func TestCatalogRejectsMissingResultsAndAcceptsEmptyLists(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "text/plain")
+		switch request.URL.Path {
+		case "/album/get":
+			fmt.Fprint(writer, "<html>proxy error</html>")
+		case "/track/get":
+			fmt.Fprint(writer, `{"status":"error"}`)
+		case "/album/search":
+			fmt.Fprint(writer, `{"albums":{"items":[]}}`)
+		default:
+			fmt.Fprint(writer, `{}`)
+		}
+	}))
+	defer server.Close()
+	client := newTestClient(server.URL)
+	_, albumErr := client.GetAlbum("123")
+	_, trackErr := client.GetTrack("456")
+	_, searchErr := client.SearchTracks("test", 1)
+	for _, err := range []error{albumErr, trackErr, searchErr} {
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("expected invalid response, got %v", err)
+		}
+	}
+	if result, err := client.SearchAlbums("test", 1); err != nil || result.Albums.Items == nil {
+		t.Fatalf("expected a valid empty result, got %+v, %v", result, err)
 	}
 }
 

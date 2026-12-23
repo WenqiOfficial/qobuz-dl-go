@@ -3,7 +3,6 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
 	"strconv"
 
@@ -15,7 +14,11 @@ import (
 
 // Start initializes and starts the web server on the specified port.
 // It provides endpoints for health checks and audio streaming.
-func Start(eng *engine.Engine, port string) {
+func Start(eng *engine.Engine, port string) error {
+	return newServer(eng).Start(":" + port)
+}
+
+func newServer(eng *engine.Engine) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 
@@ -29,28 +32,32 @@ func Start(eng *engine.Engine, port string) {
 
 	e.GET("/stream/:trackID", func(c echo.Context) error {
 		trackID := c.Param("trackID")
+		if id, err := strconv.ParseUint(trackID, 10, 64); err != nil || id == 0 {
+			return c.String(http.StatusBadRequest, "Invalid track ID")
+		}
 		qualityStr := c.QueryParam("quality")
 		quality := 6
 		if qualityStr != "" {
-			if q, err := strconv.Atoi(qualityStr); err == nil {
-				quality = q
+			q, err := strconv.Atoi(qualityStr)
+			if err != nil || (q != 5 && q != 6 && q != 7 && q != 27) {
+				return c.String(http.StatusBadRequest, "Invalid quality")
 			}
+			quality = q
 		}
 
-		// Stream track - headers will be set based on actual response
-		streamInfo, err := eng.StreamTrack(c.Request().Context(), trackID, quality, c.Response().Writer, nil)
+		// Echo tracks whether any audio has already been sent.
+		_, err := eng.StreamTrack(c.Request().Context(), trackID, quality, c.Response(), nil)
 		if err != nil {
-			// If streaming failed before any data was sent, return error
-			if streamInfo == nil {
-				return c.String(http.StatusInternalServerError, fmt.Sprintf("Stream error: %v", err))
+			c.Logger().Errorf("Stream error: %v", err)
+			if !c.Response().Committed {
+				c.Response().Header().Del(echo.HeaderContentType)
+				c.Response().Header().Del(echo.HeaderContentLength)
+				return c.String(http.StatusBadGateway, "Stream failed")
 			}
-			// Otherwise log it (data may have been partially sent)
-			fmt.Printf("Stream error: %v\n", err)
-			return nil
 		}
 
 		return nil
 	})
 
-	e.Logger.Fatal(e.Start(":" + port))
+	return e
 }

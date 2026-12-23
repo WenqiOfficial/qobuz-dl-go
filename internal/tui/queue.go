@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sync/atomic"
 	"time"
 
@@ -31,6 +30,7 @@ type job struct {
 	prefs    config.Config
 	state    jobState
 	problem  string
+	failure  error
 	cancel   context.CancelFunc
 	finished chan struct{}
 	latest   atomic.Pointer[engine.Progress]
@@ -39,11 +39,11 @@ type job struct {
 	retried  bool
 }
 
-func (task *job) name() string {
+func (task *job) name(lang language) string {
 	if progress := task.latest.Load(); progress != nil && progress.Title != "" {
 		return progress.Title
 	}
-	return task.title
+	return task.displayTitle(lang)
 }
 
 func (task *job) percent() int {
@@ -56,37 +56,37 @@ func (task *job) percent() int {
 	return 0
 }
 
-func (task *job) label() string {
+func (task *job) label(lang language) string {
 	switch task.state {
 	case queued:
 		if task.problem != "" {
-			return task.problem
+			return lang.tr(task.problem)
 		}
-		return "排队中"
+		return lang.tr("排队中")
 	case running:
 		if task.finished == nil {
-			return "验证账户"
+			return lang.tr("验证账户")
 		}
 		if task.answer != nil {
-			return "待确认试听"
+			return lang.tr("待确认试听")
 		}
 		if progress := task.latest.Load(); progress != nil && progress.Total > 1 {
 			return fmt.Sprintf("%d/%d · %d%%", progress.Completed+progress.Skipped, progress.Total, progress.Percent)
 		}
 		return fmt.Sprintf("%d%%", task.percent())
 	case stopping:
-		return "正在取消"
+		return lang.tr("正在取消")
 	case cancelled:
-		return "已取消"
+		return lang.tr("已取消")
 	case failed:
-		return task.problem
+		return lang.explain(task.failure)
 	case skipped:
-		return "已跳过"
+		return lang.tr("已跳过")
 	case completed:
 		if progress := task.latest.Load(); progress != nil && progress.Skipped > 0 {
-			return fmt.Sprintf("完成 %d · 跳过 %d", progress.Completed, progress.Skipped)
+			return fmt.Sprintf(lang.tr("完成 %d · 跳过 %d"), progress.Completed, progress.Skipped)
 		}
-		return "已完成"
+		return lang.tr("已完成")
 	}
 	return ""
 }
@@ -94,13 +94,13 @@ func (task *job) label() string {
 func (ui *app) enqueue(target resource, prefs config.Config) bool {
 	for _, existing := range ui.jobs {
 		if existing.id == target.id && existing.kind == target.kind && existing.state <= stopping && existing.prefs.Output == prefs.Output {
-			ui.notify("已在下载队列中")
+			ui.notify(ui.tr("已在下载队列中"))
 			return false
 		}
 	}
 	task := &job{resource: target, prefs: prefs}
 	ui.jobs = append(ui.jobs, task)
-	ui.notify("已加入队列 · " + task.title)
+	ui.notify(ui.tr("已加入队列 · ") + task.name(ui.language))
 	ui.startNext()
 	return true
 }
@@ -134,7 +134,7 @@ func (ui *app) startNext() {
 		return
 	}
 	ui.active = task
-	task.state, task.problem, task.finished = running, "", nil
+	task.state, task.problem, task.finished, task.failure = running, "", nil, nil
 	ctx, cancel := context.WithCancel(ui.ctx)
 	task.cancel = cancel
 	if !ui.clientUsed {
@@ -144,7 +144,7 @@ func (ui *app) startNext() {
 	manager := ui.manager(ui.options)
 	previous := ui.client
 	go func() {
-		_, _, err := manager.Prepare()
+		_, _, err := manager.PrepareContext(ctx)
 		ui.post(func() {
 			if ctx.Err() != nil {
 				return
@@ -156,13 +156,14 @@ func (ui *app) startNext() {
 				return
 			}
 			if err != nil {
+				ui.check = checkResult(manager, err)
 				ui.finish(task, previous, err)
 				return
 			}
 			save := ui.persist
 			ui.useSession(manager, save)
 			if save && !ui.persist {
-				ui.notify("保存失败，本次登录仅在当前窗口有效")
+				ui.notify(ui.tr("保存失败，本次登录仅在当前窗口有效"))
 			}
 			ui.beginTransfer(ctx, task)
 		})
@@ -209,7 +210,10 @@ func (ui *app) transfer(ctx context.Context, task *job, client *api.Client) erro
 		if total <= 0 {
 			return
 		}
-		progress := *task.latest.Load()
+		var progress engine.Progress
+		if last := task.latest.Load(); last != nil {
+			progress = *last
+		}
 		progress.Percent = min(100, int(current*100/total))
 		task.latest.Store(&progress)
 	})
@@ -227,11 +231,7 @@ func (ui *app) finish(task *job, client *api.Client, err error) {
 	case errors.Is(err, engine.ErrPreviewSkipped):
 		task.state = skipped
 	default:
-		task.state, task.problem = failed, explain(err)
-		var fileError *os.PathError
-		if errors.As(err, &fileError) {
-			task.problem = "文件写入失败"
-		}
+		task.state, task.failure = failed, err
 		if errors.Is(err, api.ErrRateLimited) {
 			ui.rateLimited = true
 			ui.retryAt = time.Now()
@@ -242,6 +242,9 @@ func (ui *app) finish(task *job, client *api.Client, err error) {
 		}
 		expired := errors.Is(err, api.ErrTokenInvalid)
 		missing := errors.Is(err, auth.ErrLoginRequired) || errors.Is(err, api.ErrBadCredentials)
+		if client == ui.client && (expired || missing) {
+			ui.check.token = expiredToken
+		}
 		if (expired || missing) && !task.retried && !ui.rateLimited {
 			task.retried, task.state = true, queued
 			if client == ui.client {
@@ -249,7 +252,7 @@ func (ui *app) finish(task *job, client *api.Client, err error) {
 				task.problem = "等待登录"
 				if ui.popup == nil {
 					if missing {
-						ui.signIn("登录后继续下载", ui.startNext)
+						ui.signIn(ui.tr("登录后继续下载"), ui.startNext)
 					} else {
 						ui.withLogin(ui.startNext)
 					}
@@ -258,13 +261,13 @@ func (ui *app) finish(task *job, client *api.Client, err error) {
 			}
 		}
 	}
-	ui.notify(task.label() + " · " + task.name())
+	ui.notify(task.label(ui.language) + " · " + task.name(ui.language))
 	ui.startNext()
 }
 
 func (ui *app) resume() bool {
 	if delay := time.Until(ui.retryAt); delay > 0 {
-		ui.notify(fmt.Sprintf("请在 %d 秒后重试", int64(delay/time.Second)+1))
+		ui.notify(fmt.Sprintf(ui.tr("请在 %d 秒后重试"), int64(delay/time.Second)+1))
 		return false
 	}
 	ui.rateLimited = false
@@ -280,28 +283,28 @@ func (ui *app) jobActions(task *job) {
 				answer <- allow
 			}
 		}
-		ui.choose("疑似试听片段", task.preview,
-			row{"跳过", "", func() { respond(false) }},
-			row{"继续下载", "", func() { respond(true) }},
-			row{"取消任务", "", func() { task.state = stopping; task.cancel() }})
+		ui.choose(ui.tr("疑似试听片段"), task.preview,
+			row{ui.tr("跳过"), "", func() { respond(false) }},
+			row{ui.tr("继续下载"), "", func() { respond(true) }},
+			row{ui.tr("取消任务"), "", func() { task.state = stopping; task.cancel() }})
 		return
 	}
 	if task.state == stopping {
 		return
 	}
 	if task.state == queued || task.state == running {
-		defaultAction := row{"返回", "", nil}
+		defaultAction := row{ui.tr("返回"), "", nil}
 		if task.state == queued && ui.rateLimited {
-			defaultAction = row{"继续队列", "", func() {
+			defaultAction = row{ui.tr("继续队列"), "", func() {
 				if ui.resume() {
 					ui.startNext()
 				}
 			}}
 		}
 		if task.state == queued && ui.client == nil {
-			defaultAction = row{"登录并继续", "", func() { ui.withLogin(ui.startNext) }}
+			defaultAction = row{ui.tr("登录并继续"), "", func() { ui.withLogin(ui.startNext) }}
 		}
-		ui.choose(task.name(), task.label(), defaultAction, row{"取消任务", "", func() {
+		ui.choose(task.name(ui.language), task.label(ui.language), defaultAction, row{ui.tr("取消任务"), "", func() {
 			switch task.state {
 			case running:
 				task.state = stopping
@@ -318,7 +321,7 @@ func (ui *app) jobActions(task *job) {
 	}
 	var options []row
 	if task.state != completed {
-		options = append(options, row{"重试", "", func() {
+		options = append(options, row{ui.tr("重试"), "", func() {
 			if !ui.resume() {
 				return
 			}
@@ -329,7 +332,7 @@ func (ui *app) jobActions(task *job) {
 			})
 		}})
 	}
-	options = append(options, row{"移除记录", "", func() {
+	options = append(options, row{ui.tr("移除记录"), "", func() {
 		for index, item := range ui.jobs {
 			if item == task {
 				ui.jobs = append(ui.jobs[:index], ui.jobs[index+1:]...)
@@ -337,5 +340,5 @@ func (ui *app) jobActions(task *job) {
 			}
 		}
 	}})
-	ui.choose(task.name(), task.label()+" · "+task.prefs.Output, options...)
+	ui.choose(task.name(ui.language), task.label(ui.language)+" · "+task.prefs.Output, options...)
 }

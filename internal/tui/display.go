@@ -44,6 +44,12 @@ func paint(foreground, background tcell.Color) tcell.Style {
 func (ui *app) fill(left, top, width, height int, background tcell.Color) {
 	style := paint(snow, background)
 	for line := top; line < top+height; line++ {
+		// A dialog can start in the second column of a wide glyph.
+		if left > 0 && width > 0 {
+			if _, _, previous, size := ui.canvas.GetContent(left-1, line); size == 2 {
+				ui.canvas.SetContent(left-1, line, ' ', nil, previous)
+			}
+		}
 		for column := left; column < left+width; column++ {
 			ui.canvas.SetContent(column, line, ' ', nil, style)
 		}
@@ -104,7 +110,7 @@ func (ui *app) draw() {
 	defer ui.present(width, height)
 	ui.hits = ui.hits[:0]
 	if width < 26 || height < 9 {
-		ui.text(0, height/2, width, "请扩大窗口 · 26 × 9", paint(amber, ink))
+		ui.text(0, height/2, width, ui.tr("请扩大窗口 · 26 × 9"), paint(amber, ink))
 		return
 	}
 	ui.header(width)
@@ -129,18 +135,31 @@ func (ui *app) present(width, height int) {
 	for line := 0; line < height; line++ {
 		for column := 0; column < width; {
 			symbol, combining, style, size := ui.canvas.GetContent(column, line)
+			// The Windows console marks both columns clean when it draws a
+			// wide glyph. Clear any old character before it becomes hidden,
+			// or tcell can skip it when it reappears on a later frame.
+			if size == 2 {
+				if _, _, _, previous := ui.screen.GetContent(column, line); previous != 2 {
+					ui.screen.SetContent(column+1, line, ' ', nil, style)
+				}
+			}
 			ui.screen.SetContent(column, line, symbol, combining, style)
 			column += size
 		}
 	}
-	ui.screen.Show()
+	if ui.syncPending {
+		ui.syncPending = false
+		ui.screen.Sync()
+	} else {
+		ui.screen.Show()
+	}
 }
 
 func (ui *app) header(width int) {
 	ui.fill(0, 0, width, 1, panel)
-	label := "◉  QOBUZ DL"
+	label := "●  QOBUZ DL"
 	if width < 44 {
-		label = "◉  QDL"
+		label = "●  QDL"
 	}
 	name := ui.sessionLabel()
 	right := min(width/2, cellWidth.StringWidth(name))
@@ -149,7 +168,9 @@ func (ui *app) header(width int) {
 		ui.text(17, 0, width-right-21, ui.route()+"   /   "+qualityName(ui.prefs.Quality), paint(muted, panel))
 	}
 	color := muted
-	if ui.client != nil {
+	if ui.check.token == expiredToken {
+		color = amber
+	} else if ui.client != nil {
 		color = teal
 	}
 	ui.text(width-right-2, 0, right, name, paint(color, panel).Bold(true))
@@ -185,9 +206,9 @@ func (ui *app) dashboard(width, height int, rows []row) {
 		ui.wave(padding+34, top+1, content-34)
 		top += 5
 	}
-	heading := "音乐中心"
-	if ui.client != nil {
-		heading = "你好，" + ui.identity()
+	heading := ui.tr("音乐中心")
+	if ui.client != nil && ui.check.token != expiredToken {
+		heading = ui.tr("你好，") + ui.identity()
 	}
 	if bottom-top > lines {
 		ui.text(padding, top, content, heading, paint(snow, ink).Bold(true))
@@ -247,7 +268,7 @@ func (ui *app) wave(left, center, width int) {
 
 func (ui *app) list(width, height int, rows []row) {
 	current := ui.current()
-	heading := []string{"首页", "下载", "搜索", "专辑", "账户", "设置", "应用更新", "任务中心"}[current.page]
+	heading := ui.tr([]string{"首页", "下载", "搜索", "专辑", "账户中心", "设置", "应用更新", "任务中心"}[current.page])
 	pad := max(2, (width-102)/2)
 	top := 2
 	if height < 14 {
@@ -261,14 +282,14 @@ func (ui *app) list(width, height int, rows []row) {
 		text += " " + ui.spinner()
 	}
 	ui.text(pad, top, width-2*pad, text, paint(teal, ink).Bold(true))
-	ui.bind(pad, top, 10, 1, ui.back)
+	ui.bind(pad, top, min(width-2*pad, 3+cellWidth.StringWidth(heading)), 1, ui.back)
 	top++
-	if height >= 15 {
+	if current.page == account {
+		top = ui.accountPanel(pad, top, width-2*pad, height-3-top, len(rows))
+	} else if height >= 15 {
 		top++
 		var caption string
 		switch current.page {
-		case account:
-			caption = ui.sessionLabel()
 		case download:
 			caption = ui.target.detail
 		case updates:
@@ -283,12 +304,12 @@ func (ui *app) list(width, height int, rows []row) {
 	}
 	room := height - 3 - top
 	if len(rows) == 0 {
-		note := "暂无任务"
+		note := ui.tr("暂无任务")
 		if current.page == albums {
-			note = "没有专辑"
+			note = ui.tr("没有专辑")
 		}
 		if current.loading {
-			note = ui.spinner() + "  正在加载"
+			note = ui.spinner() + ui.tr("  正在加载")
 		}
 		ui.text(pad, top, width-2*pad, note, paint(muted, ink))
 		return
@@ -319,7 +340,20 @@ func (ui *app) rowList(left, top, width, room int, rows []row, stride int) {
 		}
 		ui.fill(left, line, width, 1, background)
 		prefix := fmt.Sprintf("%2d  ", index+1)
+		if width < 32 {
+			prefix = fmt.Sprintf("%d ", index+1)
+		}
 		right := min(width/2, cellWidth.StringWidth(item.detail))
+		// Keep menu actions readable even when a translated setting or a
+		// long account name competes with the label on a narrow screen.
+		if p := ui.current().page; p == home || p == settings {
+			space := width - cellWidth.StringWidth(prefix+item.title) - 4
+			if right > space && space < 5 {
+				right = 0
+			} else {
+				right = min(right, space)
+			}
+		}
 		if right == 0 && ui.current().page != tasks {
 			item.detail = "›"
 			right = 1
@@ -328,13 +362,13 @@ func (ui *app) rowList(left, top, width, room int, rows []row, stride int) {
 		ui.text(left+width-right-1, line, right, item.detail, paint(detail, background))
 		if ui.current().page == tasks && stride == 3 {
 			task := ui.jobs[index]
-			ui.bar(left+1, line+1, width-2, task)
+			ui.bar(left+1, line+1, width-2, task, ink)
 		}
 		ui.bind(left, line, width, stride, func() { ui.activate(index) })
 	}
 }
 
-func (ui *app) bar(left, line, width int, task *job) {
+func (ui *app) bar(left, line, width int, task *job, background tcell.Color) {
 	color := teal
 	switch task.state {
 	case failed:
@@ -347,9 +381,9 @@ func (ui *app) bar(left, line, width int, task *job) {
 	if task.answer != nil {
 		color = amber
 	}
-	filled := task.percent() * width / 100
-	ui.text(left, line, width, strings.Repeat("━", width), paint(dim, ink))
-	ui.text(left, line, width, strings.Repeat("━", filled), paint(color, ink))
+	filled := max(0, min(100, task.percent())) * width / 100
+	ui.text(left, line, width, strings.Repeat("━", width), paint(dim, background))
+	ui.text(left, line, width, strings.Repeat("━", filled), paint(color, background))
 }
 
 func (ui *app) queueSummary() string {
@@ -365,19 +399,19 @@ func (ui *app) queueSummary() string {
 		}
 	}
 	if failedCount > 0 {
-		return fmt.Sprintf("排队 %d · 完成 %d · 失败 %d", waiting, complete, failedCount)
+		return fmt.Sprintf(ui.tr("排队 %d · 完成 %d · 失败 %d"), waiting, complete, failedCount)
 	}
-	return fmt.Sprintf("排队 %d · 完成 %d", waiting, complete)
+	return fmt.Sprintf(ui.tr("排队 %d · 完成 %d"), waiting, complete)
 }
 
 func (ui *app) sidebar(left, width, height int) {
 	ui.fill(left, 1, width, height-4, panel)
-	ui.text(left+2, 2, width-4, "下载队列", paint(snow, panel).Bold(true))
+	ui.text(left+2, 2, width-4, ui.tr("下载队列"), paint(snow, panel).Bold(true))
 	ui.text(left+width-5, 2, 3, "F2", paint(teal, panel))
 	ui.bind(left, 1, width, 3, ui.showTasks)
 	ui.text(left+2, 4, width-4, ui.queueSummary(), paint(muted, panel))
 	if len(ui.jobs) == 0 {
-		ui.text(left+2, 6, width-4, "暂无任务", paint(muted, panel))
+		ui.text(left+2, 6, width-4, ui.tr("暂无任务"), paint(muted, panel))
 		return
 	}
 	line := 6
@@ -385,7 +419,7 @@ func (ui *app) sidebar(left, width, height int) {
 		if line+2 >= height-3 {
 			return
 		}
-		ui.text(left+2, line, width-4, task.name(), paint(snow, panel).Bold(true))
+		ui.text(left+2, line, width-4, task.name(ui.language), paint(snow, panel).Bold(true))
 		color := blue
 		if task.state == failed {
 			color = coral
@@ -393,8 +427,8 @@ func (ui *app) sidebar(left, width, height int) {
 		if task.answer != nil {
 			color = amber
 		}
-		ui.text(left+2, line+1, width-4, task.label(), paint(color, panel))
-		ui.bar(left+2, line+2, width-4, task)
+		ui.text(left+2, line+1, width-4, task.label(ui.language), paint(color, panel))
+		ui.bar(left+2, line+2, width-4, task, panel)
 		ui.bind(left+1, line, width-2, 3, func() { ui.jobActions(task) })
 		line += 4
 	}
@@ -418,36 +452,36 @@ func (ui *app) footer(width, height int) {
 	ui.fill(0, line, width, 2, panel)
 	status, color := ui.queueSummary(), muted
 	if len(ui.jobs) == 0 {
-		status = "下载队列"
+		status = ui.tr("下载队列")
 	}
 	if task := ui.active; task != nil {
-		status, color = ui.spinner()+" "+task.label()+"  "+task.name(), teal
+		status, color = ui.spinner()+" "+task.label(ui.language)+"  "+task.name(ui.language), teal
 		if task.answer != nil {
-			status, color = "待确认试听 · "+task.preview, amber
+			status, color = ui.tr("待确认试听 · ")+task.preview, amber
 		}
 	} else if task := ui.pending(); task != nil {
-		status, color = task.label()+" · "+task.name(), amber
+		status, color = task.label(ui.language)+" · "+task.name(ui.language), amber
 	}
 	ui.text(2, line, width-4, "F2  "+status, paint(color, panel).Bold(true))
 	if ui.active != nil {
-		ui.bar(0, line+1, width, ui.active)
+		ui.bar(0, line+1, width, ui.active, panel)
 	} else if ui.message != "" {
 		ui.text(2, line+1, width-4, ui.message, paint(amber, panel))
 	}
 	ui.bind(0, line, width, 2, ui.showTasks)
-	hints := "↑↓ 选择   Enter 确认   / 搜索   Esc 返回   Q 退出"
+	hints := ui.tr("↑↓ 选择   Enter 确认   / 搜索   Esc 返回   Q 退出")
 	if width < 59 {
-		hints = "↵ 确认  / 搜索  Esc 返回"
+		hints = ui.tr("↵ 确认  / 搜索  Esc 返回")
 	}
 	if ui.message != "" && ui.active != nil {
 		hints = ui.message
 	}
 	ver := version.Short()
 	if ui.installing {
-		ver = "更新中 " + ui.updateStatus
+		ver = ui.tr("更新中 ") + ui.updateStatus
 	}
 	if ui.release != nil && ui.release.HasUpdate && !ui.installing {
-		ver = "更新 " + ui.release.LatestVersion
+		ver = ui.tr("更新 ") + ui.release.LatestVersion
 	}
 	right := min(width/3, cellWidth.StringWidth(ver))
 	if width < 40 {
@@ -460,6 +494,10 @@ func (ui *app) footer(width, height int) {
 func (ui *app) overlay(width, height int) {
 	popup := ui.popup
 	ui.hits = ui.hits[:0]
+	if popup.form != nil {
+		ui.credentialOverlay(width, height)
+		return
+	}
 	box := min(60, width-2)
 	lines := min(height-1, 6+max(1, len(popup.choices)))
 	top, left := (height-lines)/2, (width-box)/2
@@ -467,17 +505,24 @@ func (ui *app) overlay(width, height int) {
 	ui.text(left, top, box, strings.Repeat("─", box), paint(teal, tile))
 	ui.text(left+2, top+1, box-8, popup.title, paint(snow, tile).Bold(true))
 	if popup.field != nil && popup.field.tab != nil {
+		x := left + 2
+		pad := " "
+		if box < 30 {
+			pad = ""
+		}
 		for index, name := range searchTypes {
 			background, foreground := tile, muted
 			if popup.note == name {
 				background, foreground = teal, ink
 			}
-			position := left + 2 + index*7
-			ui.text(position, top+2, 6, " "+name+" ", paint(foreground, background))
-			ui.bind(position, top+2, 6, 1, func() { popup.field.tab(index) })
+			label := pad + ui.tr(name) + pad
+			span := cellWidth.StringWidth(label)
+			ui.text(x, top+2, span, label, paint(foreground, background))
+			ui.bind(x, top+2, span, 1, func() { popup.field.tab(index) })
+			x += span + 1
 		}
-		if box > 34 {
-			ui.text(left+25, top+2, 9, "Tab 切换", paint(muted, tile))
+		if x+11 <= left+box {
+			ui.text(x+1, top+2, 9, ui.tr("Tab 切换"), paint(muted, tile))
 		}
 	} else {
 		ui.text(left+2, top+2, box-4, popup.note, paint(muted, tile))
@@ -489,34 +534,14 @@ func (ui *app) overlay(width, height int) {
 		status := ui.route()
 		if !popup.deadline.IsZero() {
 			seconds := max(0, int(time.Until(popup.deadline).Round(time.Second)/time.Second))
-			status = fmt.Sprintf("%d:%02d  ·  Esc 取消", seconds/60, seconds%60)
+			status = fmt.Sprintf(ui.tr("%d:%02d  ·  Esc 取消"), seconds/60, seconds%60)
 		}
 		ui.text(left+2, line, box-4, ui.spinner()+"  "+status, paint(teal, tile))
 		return
 	}
 	if field := popup.field; field != nil {
-		value := field.text
-		if field.hidden {
-			value = []rune(strings.Repeat("•", len(value)))
-		}
-		span := box - 6
-		start, offset := field.cursor, 0
-		for start > 0 {
-			size := cellWidth.RuneWidth(value[start-1])
-			if offset+size >= span {
-				break
-			}
-			offset += size
-			start--
-		}
-		ui.fill(left+2, line, box-4, 1, ink)
-		style := paint(snow, ink)
-		if field.selected {
-			style = paint(ink, teal)
-		}
-		ui.text(left+3, line, span, string(value[start:]), style)
-		ui.screen.ShowCursor(left+3+offset, line)
-		ui.text(left+2, line+2, box-4, "Enter 确认  ·  Ctrl U 清空", paint(teal, tile))
+		ui.drawEditor(field, left+2, line, box-4, "")
+		ui.text(left+2, line+2, box-4, ui.tr("Enter 确认  ·  Ctrl U 清空"), paint(teal, tile))
 		ui.bind(left+2, line+2, 11, 1, func() { ui.edit(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone)) })
 		return
 	}
@@ -528,5 +553,36 @@ func (ui *app) overlay(width, height int) {
 		ui.fill(left+2, line+index, box-4, 1, bg)
 		ui.text(left+3, line+index, box-6, fmt.Sprintf("%d   %s", index+1, choice.title), paint(fg, bg).Bold(true))
 		ui.bind(left+2, line+index, box-4, 1, func() { ui.activate(index) })
+	}
+}
+
+func (ui *app) drawEditor(field *editor, left, line, width int, placeholder string) {
+	value := field.text
+	if field.hidden {
+		value = []rune(strings.Repeat("•", len(value)))
+	}
+	span := width - 2
+	start, offset := field.cursor, 0
+	for start > 0 {
+		size := cellWidth.RuneWidth(value[start-1])
+		if offset+size >= span {
+			break
+		}
+		offset += size
+		start--
+	}
+	ui.fill(left, line, width, 1, ink)
+	focused := field == ui.popup.field
+	style := paint(snow, ink)
+	if focused && field.selected {
+		style = paint(ink, teal)
+	}
+	if len(value) == 0 {
+		ui.text(left+1, line, span, placeholder, paint(muted, ink))
+	} else {
+		ui.text(left+1, line, span, string(value[start:]), style)
+	}
+	if focused {
+		ui.screen.ShowCursor(left+1+offset, line)
 	}
 }

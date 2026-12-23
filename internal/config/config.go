@@ -18,13 +18,14 @@ const (
 
 // Config holds application-level settings.
 type Config struct {
-	Threads int    `json:"threads,omitempty"`
-	NoCDN   bool   `json:"nocdn,omitempty"`
-	Output  string `json:"output"`   // Default output directory
-	Proxy   string `json:"proxy"`    // Proxy URL (http/https/socks5)
-	Quality int    `json:"quality"`  // Audio quality: 5=MP3, 6=FLAC 16bit, 7=FLAC 24bit, 27=Hi-Res
-	NoSave  bool   `json:"nosave"`   // If true, don't save credentials
-	OgCover bool   `json:"og_cover"` // If true, download original quality cover
+	Language string `json:"language,omitempty"`
+	Threads  int    `json:"threads,omitempty"`
+	NoCDN    bool   `json:"nocdn,omitempty"`
+	Output   string `json:"output"`   // Default output directory
+	Proxy    string `json:"proxy"`    // Proxy URL (http/https/socks5)
+	Quality  int    `json:"quality"`  // Audio quality: 5=MP3, 6=FLAC 16bit, 7=FLAC 24bit, 27=Hi-Res
+	NoSave   bool   `json:"nosave"`   // If true, don't save credentials
+	OgCover  bool   `json:"og_cover"` // If true, download original quality cover
 }
 
 // Account holds user authentication credentials.
@@ -82,7 +83,19 @@ func LoadConfig() (*Config, error) {
 }
 
 func SavePreferences(settings Config) error {
-	path := GetConfigPath()
+	return updatePreferences(GetConfigPath(), map[string]any{
+		"output": settings.Output, "quality": settings.Quality,
+		"threads": settings.Threads, "nocdn": settings.NoCDN,
+	})
+}
+
+// SaveLanguage changes only the language. Other edits on the Settings page
+// remain temporary until the user chooses to save their defaults.
+func SaveLanguage(language string) error {
+	return updatePreferences(GetConfigPath(), map[string]any{"language": language})
+}
+
+func updatePreferences(path string, updates map[string]any) error {
 	fields := make(map[string]json.RawMessage)
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -95,10 +108,12 @@ func SavePreferences(settings Config) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	fields["output"], _ = json.Marshal(settings.Output)
-	fields["quality"], _ = json.Marshal(settings.Quality)
-	fields["threads"], _ = json.Marshal(settings.Threads)
-	fields["nocdn"], _ = json.Marshal(settings.NoCDN)
+	for key, value := range updates {
+		fields[key], err = json.Marshal(value)
+		if err != nil {
+			return err
+		}
+	}
 	data, err = json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return err

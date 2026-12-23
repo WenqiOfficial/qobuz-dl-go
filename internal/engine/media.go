@@ -17,11 +17,22 @@ import (
 // Reuse the configured transport and proxy, but never send API credentials
 // or cookies to hosts named in a media URL.
 func (e *Engine) mediaResponse(ctx context.Context, address string) (*http.Response, error) {
+	return e.requestMedia(ctx, address, 0, "")
+}
+
+func (e *Engine) requestMedia(ctx context.Context, address string, offset int64, ifRange string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil || request.URL.Host == "" || (request.URL.Scheme != "https" && request.URL.Scheme != "http") {
+	if err != nil || request.URL.Host == "" || request.URL.User != nil || (request.URL.Scheme != "https" && request.URL.Scheme != "http") {
 		return nil, errors.New("invalid media URL")
 	}
 	request.Header.Set("User-Agent", api.UserAgent)
+	request.Header.Set("Accept-Encoding", "identity")
+	if offset > 0 {
+		request.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		if ifRange != "" {
+			request.Header.Set("If-Range", ifRange)
+		}
+	}
 	client := *e.Client.HTTP.GetClient()
 	client.Jar = nil
 	resp, err := client.Do(request)
@@ -33,8 +44,7 @@ func (e *Engine) mediaResponse(ctx context.Context, address string) (*http.Respo
 		}
 		return nil, fmt.Errorf("media request failed: %w", err)
 	}
-	// No range was requested. A 206 could leave an incomplete track on disk.
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && !(offset > 0 && resp.StatusCode == http.StatusPartialContent) {
 		resp.Body.Close()
 		status := &api.StatusError{Code: resp.StatusCode, Endpoint: "media"}
 		if resp.StatusCode == http.StatusTooManyRequests {
@@ -69,20 +79,20 @@ func copyAudio(dst io.Writer, resp *http.Response, progress ProgressCallback) er
 	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 	switch strings.ToLower(strings.TrimSpace(contentType)) {
 	case "text/html", "application/json", "application/xml", "text/xml":
-		return errors.New("received a document instead of audio")
+		return ErrInvalidMedia
 	}
 	if progress != nil {
 		dst = &progressWriter{Writer: dst, callback: progress, total: resp.ContentLength}
 	}
 	n, err := io.Copy(dst, resp.Body)
+	if progress != nil && n > 0 {
+		progress(n, resp.ContentLength)
+	}
 	if err != nil {
 		return err
 	}
 	if n == 0 || (resp.ContentLength >= 0 && resp.ContentLength != n) {
 		return io.ErrUnexpectedEOF
-	}
-	if progress != nil {
-		progress(n, resp.ContentLength)
 	}
 	return nil
 }

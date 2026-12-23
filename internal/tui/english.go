@@ -157,6 +157,8 @@ var en = map[string]string{
 	"服务暂时不可用，请稍后重试":               "Service unavailable. Try again later.",
 	"找不到该资源":                      "Item not found",
 	"服务返回的数据格式异常":                 "Unexpected server response",
+	"应用验证响应异常 · HTTP %d":          "Invalid app check response · HTTP %d",
+	"登录响应异常 · HTTP %d":            "Invalid sign-in response · HTTP %d",
 	"应用凭证待验证":                     "App not verified",
 	"返回修改":                        "Back to edit",
 	"仍然保存":                        "Save anyway",

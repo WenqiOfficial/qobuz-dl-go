@@ -24,6 +24,19 @@ const (
 	manageApp
 )
 
+func (lang language) explainAuth(err error) string {
+	var status *api.StatusError
+	if errors.Is(err, api.ErrInvalidResponse) && errors.As(err, &status) {
+		switch status.Endpoint {
+		case "track/getFileUrl":
+			return fmt.Sprintf(lang.tr("应用验证响应异常 · HTTP %d"), status.Code)
+		case "user/login":
+			return fmt.Sprintf(lang.tr("登录响应异常 · HTTP %d"), status.Code)
+		}
+	}
+	return lang.explain(err)
+}
+
 func (lang language) explain(err error) string {
 	var fileError *os.PathError
 	switch {
@@ -234,7 +247,7 @@ func (ui *app) authenticate(options auth.Options, mode loginMode, next func()) {
 				} else if errors.Is(err, auth.ErrLoginRequired) || errors.Is(err, api.ErrBadCredentials) || errors.Is(err, api.ErrTokenInvalid) {
 					ui.signIn(ui.explain(err), next)
 				} else {
-					ui.notify(ui.explain(err))
+					ui.notify(ui.explainAuth(err))
 				}
 				return
 			}
@@ -443,7 +456,7 @@ func (ui *app) diagnose() {
 			}
 			ui.check = checkResult(manager, err)
 			if err != nil {
-				ui.notify(ui.explain(err))
+				ui.notify(ui.explainAuth(err))
 			} else if ui.check.token == "" {
 				ui.notify(ui.tr("应用凭证有效"))
 			} else {

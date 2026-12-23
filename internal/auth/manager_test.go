@@ -403,6 +403,10 @@ func TestPendingAppLoginChecksBeforeAdoptingSession(t *testing.T) {
 						_, _ = w.Write([]byte(`{"message":"Invalid Request Signature"}`))
 						return
 					}
+					if tc.token == "" {
+						_, _ = w.Write([]byte(`{"track_id":5966783,"duration":30,"restrictions":[]}`))
+						return
+					}
 					_, _ = w.Write([]byte(`{"url":"https://example.com/audio"}`))
 				default:
 					http.NotFound(w, r)

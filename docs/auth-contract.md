@@ -108,12 +108,14 @@ Background restores never select a draft.
 ## Secret validation
 
 Secret validation sends a signed `track/getFileUrl` request for a known track.
-It validates the signature, not the user's subscription or the existence of the
-test track.
+Qobuz can acknowledge the request with restricted track metadata and omit the
+audio URL. Only the signature check accepts that response. Downloads and
+streaming still require a usable HTTP or HTTPS URL.
 
 | Result | Classification | Action |
 | --- | --- | --- |
 | 200 with a JSON media URL (HTTP or HTTPS) | Valid secret | Continue. |
+| 200 with the matching test track ID, a nonnegative duration, a restrictions array and no URL | Valid secret | Continue without granting media access. |
 | 200 with HTML, malformed JSON or an invalid URL | Invalid response | Report the response problem without rotating credentials. |
 | 400 with `Invalid Request Signature` | Invalid secret | Refresh bundle credentials and retry once. |
 | 401 | Valid secret, missing/expired user token | Continue to token validation; do not refresh the secret. |

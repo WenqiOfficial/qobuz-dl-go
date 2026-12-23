@@ -250,7 +250,7 @@ func (ui *app) confirmPendingApp(origin *dialog, options auth.Options, err error
 		action = ui.tr("仅本次保留")
 	}
 	back := func() { ui.popup = origin }
-	ui.choose(ui.tr("应用凭证待验证"), ui.explain(err),
+	ui.choose(ui.tr("应用凭证待验证"), ui.explainAuth(err),
 		row{ui.tr("返回修改"), "", back},
 		row{action, "", func() {
 			if save {
@@ -303,7 +303,7 @@ func (popup *dialog) credentialError(err error, lang language) {
 			popup.note = lang.explain(err)
 		}
 	default:
-		popup.note = lang.explain(err)
+		popup.note = lang.explainAuth(err)
 		var response *api.StatusError
 		if errors.Is(err, api.ErrRateLimited) && errors.As(err, &response) && response.RetryAfter != nil && *response.RetryAfter > 0 {
 			popup.deadline = time.Now().Add(*response.RetryAfter)

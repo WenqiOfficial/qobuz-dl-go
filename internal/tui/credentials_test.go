@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -10,6 +11,18 @@ import (
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/auth"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/config"
 )
+
+func TestLoginResponseErrorIdentifiesStep(t *testing.T) {
+	ui := &app{}
+	popup := ui.credentials(auth.Options{}, manualLogin, nil)
+	for endpoint, step := range map[string]string{"track/getFileUrl": "应用验证", "user/login": "登录"} {
+		err := &api.StatusError{Endpoint: endpoint, Code: 200, Kind: api.ErrorKindInvalidResponse, Message: "private response"}
+		popup.credentialError(fmt.Errorf("wrapped: %w", err), chinese)
+		if popup.note != step+"响应异常 · HTTP 200" {
+			t.Fatalf("wrong feedback for %s", endpoint)
+		}
+	}
+}
 
 func TestEmailAdvancedOptions(t *testing.T) {
 	screen := tcell.NewSimulationScreen("UTF-8")

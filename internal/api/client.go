@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -255,7 +256,26 @@ func (c *Client) ValidateSecretDetailed() (SecretStatus, error) {
 		return SecretStatusInvalid, fmt.Errorf("app secret is empty: %w", ErrInvalidSecret)
 	}
 
-	_, err := c.GetTrackURL("5966783", 5)
+	// A signed request can return the test track and its playback
+	// restrictions without granting access to an audio URL.
+	const probeID = 5966783
+	type probeResponse struct {
+		Status       string            `json:"status"`
+		Code         int               `json:"code"`
+		URL          string            `json:"url"`
+		TrackID      int               `json:"track_id"`
+		Duration     *float64          `json:"duration"`
+		Restrictions []json.RawMessage `json:"restrictions"`
+	}
+	_, err := getResult(c.trackURLRequest(strconv.Itoa(probeID), 5), "track/getFileUrl", func(result *probeResponse) bool {
+		if strings.EqualFold(result.Status, "error") || result.Code >= 400 || (result.TrackID != 0 && result.TrackID != probeID) {
+			return false
+		}
+		if result.URL != "" {
+			return validMediaURL(result.URL)
+		}
+		return result.TrackID == probeID && result.Duration != nil && *result.Duration >= 0 && result.Restrictions != nil
+	})
 	if err == nil {
 		return SecretStatusValid, nil
 	}
@@ -316,6 +336,17 @@ func getResult[T any](request *req.Request, endpoint string, valid func(*T) bool
 // Quality IDs: 5=MP3, 6=FLAC 16-bit, 7=FLAC 24-bit ≤96kHz, 27=FLAC 24-bit >96kHz.
 // This endpoint requires a signed request using the app secret.
 func (c *Client) GetTrackURL(trackID string, formatID int) (*TrackURLResponse, error) {
+	return getResult(c.trackURLRequest(trackID, formatID), "track/getFileUrl", func(result *TrackURLResponse) bool {
+		return validMediaURL(result.URL)
+	})
+}
+
+func validMediaURL(address string) bool {
+	target, err := url.Parse(address)
+	return err == nil && (target.Scheme == "http" || target.Scheme == "https") && target.Hostname() != ""
+}
+
+func (c *Client) trackURLRequest(trackID string, formatID int) *req.Request {
 	ts := time.Now().Unix()
 
 	// Build signature: concatenate endpoint, params, timestamp, and secret
@@ -333,10 +364,7 @@ func (c *Client) GetTrackURL(trackID string, formatID int) (*TrackURLResponse, e
 		"intent":      "stream",
 	}
 
-	return getResult(c.request().SetQueryParams(params), "track/getFileUrl", func(result *TrackURLResponse) bool {
-		target, err := url.Parse(result.URL)
-		return err == nil && (target.Scheme == "http" || target.Scheme == "https") && target.Hostname() != ""
-	})
+	return c.request().SetQueryParams(params)
 }
 
 // qualityOrder defines the quality hierarchy from highest to lowest.

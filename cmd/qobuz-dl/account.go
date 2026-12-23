@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"os/signal"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -11,8 +13,10 @@ import (
 )
 
 func addAccountCommands(root *cobra.Command) {
+	login := &cobra.Command{Use: "login", Short: "Sign in to Qobuz", RunE: runLogin}
+	login.Flags().Bool("oauth", false, "Sign in through the default browser with a registered Qobuz app")
 	for _, command := range []*cobra.Command{
-		{Use: "login", Short: "Sign in to Qobuz", RunE: runLogin},
+		login,
 		{Use: "status", Short: "Show the locally saved login state", RunE: runStatus},
 		{Use: "logout", Short: "Remove the saved login from this device", RunE: runLogout},
 	} {
@@ -33,14 +37,23 @@ func runLogin(cmd *cobra.Command, _ []string) error {
 	if cmd.Flags().Changed("token") && strings.TrimSpace(options.Token) == "" {
 		return fmt.Errorf("--token requires a token")
 	}
-	if _, _, err := newAuthManager(options).Prepare(); err != nil {
+	manager := newAuthManager(options)
+	var err error
+	if browser, _ := cmd.Flags().GetBool("oauth"); browser {
+		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
+		defer cancel()
+		_, _, err = manager.PrepareOAuth(ctx)
+	} else {
+		_, _, err = manager.Prepare()
+	}
+	if err != nil {
 		return err
 	}
 	message := "Signed in. Session saved."
 	if !options.Save {
 		message = "Signed in for this run only."
 	}
-	_, err := fmt.Fprintln(options.Output, message)
+	_, err = fmt.Fprintln(options.Output, message)
 	return err
 }
 

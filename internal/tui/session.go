@@ -6,14 +6,35 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/api"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/auth"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/config"
 )
 
+type loginMode int
+
+const (
+	restoreLogin loginMode = iota
+	manualLogin
+	browserLogin
+)
+
 func explain(err error) string {
 	switch {
+	case errors.Is(err, auth.ErrOAuthApp):
+		return "请配置已注册的 App ID 和 App Secret"
+	case errors.Is(err, auth.ErrOAuthRedirect):
+		return "OAuth 回调地址无效"
+	case errors.Is(err, auth.ErrOAuthListen):
+		return "无法监听本机回调端口"
+	case errors.Is(err, auth.ErrOAuthBrowser):
+		return "无法打开默认浏览器"
+	case errors.Is(err, auth.ErrOAuthDenied):
+		return "浏览器授权已取消"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "请求超时，请重试"
 	case errors.Is(err, api.ErrRateLimited):
 		var status *api.StatusError
 		if errors.As(err, &status) && status.RetryAfter != nil {
@@ -95,11 +116,16 @@ func (ui *app) withLogin(next func()) {
 		ui.signIn("登录后继续", next)
 		return
 	}
-	ui.authenticate(options, options.Email != "" || options.Token != "", next)
+	mode := restoreLogin
+	if options.Email != "" || options.Token != "" {
+		mode = manualLogin
+	}
+	ui.authenticate(options, mode, next)
 }
 
 func (ui *app) signIn(note string, next func()) {
 	ui.choose("登录 Qobuz", note,
+		row{"浏览器登录 · OAuth", "", func() { ui.browserLogin(next) }},
 		row{"邮箱和密码", "", func() {
 			ui.prompt("邮箱", "", ui.user.Email, false, func(value string) {
 				ui.password(strings.TrimSpace(value), next)
@@ -113,16 +139,41 @@ func (ui *app) signIn(note string, next func()) {
 					ui.signIn("Token 为空", next)
 					return
 				}
-				ui.authenticate(options, true, next)
+				ui.authenticate(options, manualLogin, next)
 			})
 		}})
+}
+
+func (ui *app) browserLogin(next func()) {
+	options := ui.options
+	options.Email, options.Password, options.Token = "", "", ""
+	options.AppID, options.AppSecret = options.OAuthApp()
+	start := func(appID string) {
+		options.AppID = strings.TrimSpace(appID)
+		if options.AppSecret == "" && options.AppID == ui.user.AppID {
+			options.AppSecret = ui.user.AppSecret
+		}
+		if options.AppSecret != "" {
+			ui.authenticate(options, browserLogin, next)
+			return
+		}
+		ui.prompt("App Secret", "OAuth · "+options.AppID, "", true, func(value string) {
+			options.AppSecret = strings.TrimSpace(value)
+			ui.authenticate(options, browserLogin, next)
+		})
+	}
+	if options.AppID == "" {
+		ui.prompt("App ID", "已注册的 Qobuz 应用", "", false, start)
+		return
+	}
+	start(options.AppID)
 }
 
 func (ui *app) password(email string, next func()) {
 	ui.prompt("密码", email, "", true, func(password string) {
 		options := ui.options
 		options.Email, options.Password, options.Token = email, password, ""
-		ui.authenticate(options, true, next)
+		ui.authenticate(options, manualLogin, next)
 	})
 }
 
@@ -135,13 +186,26 @@ func (ui *app) useSession(manager *auth.Manager, save bool) {
 	ui.clientUsed = false
 }
 
-func (ui *app) authenticate(options auth.Options, manual bool, next func()) {
+func (ui *app) authenticate(options auth.Options, mode loginMode, next func()) {
 	manager := ui.manager(options)
-	ui.wait("正在验证账户", func() func() {
-		_, user, err := manager.Prepare()
+	browser := mode == browserLogin
+	title := "正在验证账户"
+	if browser {
+		title = "等待浏览器授权"
+	}
+	ctx, cancel := context.WithCancel(ui.ctx)
+	ui.wait(title, func() func() {
+		defer cancel()
+		var user *config.Account
+		var err error
+		if browser {
+			_, user, err = manager.PrepareOAuth(ctx)
+		} else {
+			_, user, err = manager.Prepare()
+		}
 		return func() {
 			if err != nil {
-				if errors.Is(err, auth.ErrLoginRequired) || errors.Is(err, api.ErrBadCredentials) || errors.Is(err, api.ErrTokenInvalid) {
+				if browser || errors.Is(err, auth.ErrLoginRequired) || errors.Is(err, api.ErrBadCredentials) || errors.Is(err, api.ErrTokenInvalid) {
 					ui.signIn(explain(err), next)
 				} else {
 					ui.notify(explain(err))
@@ -156,14 +220,19 @@ func (ui *app) authenticate(options auth.Options, manual bool, next func()) {
 					ui.notify("保存失败，本次登录仅在当前窗口有效")
 				}
 			}
-			if manual && options.Save && !ui.readError {
+			if mode != restoreLogin && options.Save && !ui.readError {
 				ui.choose("登录成功", user.Email, row{"记住此账户", "", func() { use(true) }},
 					row{"仅本次使用", "", func() { use(false) }})
 			} else {
-				use(!ui.readError && options.Save && !manual && ui.persist)
+				use(!ui.readError && options.Save && mode == restoreLogin && ui.persist)
 			}
 		}
 	})
+	ui.popup.cancel = cancel
+	if browser {
+		ui.popup.note = "www.qobuz.com"
+		ui.popup.deadline = time.Now().Add(auth.OAuthTimeout)
+	}
 }
 
 func (ui *app) accountRows() []row {
@@ -172,7 +241,7 @@ func (ui *app) accountRows() []row {
 		login = "切换账户"
 	}
 	items := []row{
-		{login, "邮箱 / Token", func() {
+		{login, "浏览器 / 邮箱 / Token", func() {
 			if ui.pending() != nil {
 				ui.notify("请先完成或取消下载任务")
 				return

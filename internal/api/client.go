@@ -136,6 +136,46 @@ func (c *Client) Login(email, password string) (*LoginResponse, error) {
 	})
 }
 
+func (c *Client) ExchangeOAuthCode(code, privateKey, verifier string) (string, error) {
+	const endpoint = "oauth/callback"
+	form := map[string]string{"app_id": c.AppID, "code": code, "code_verifier": verifier}
+	if privateKey != "" {
+		form["private_key"] = privateKey
+	}
+	transport := c.HTTP.Clone().SetRedirectPolicy(req.NoRedirectPolicy())
+	defer transport.GetClient().CloseIdleConnections()
+	exchangeURL := strings.TrimRight(c.directBase, "/") + "/" + endpoint
+	resp, err := transport.R().SetContext(c.ctx).
+		SetHeader("Content-Type", "application/x-www-form-urlencoded").
+		SetFormData(form).Post(exchangeURL)
+	if err := checkResponse(resp, err, endpoint); err != nil {
+		var status *StatusError
+		if errors.As(err, &status) {
+			status.Message = http.StatusText(status.Code)
+			return "", status
+		}
+		if c.ctx != nil && c.ctx.Err() != nil {
+			return "", c.ctx.Err()
+		}
+		return "", ErrTransient
+	}
+	var result struct {
+		Token         string `json:"token"`
+		UserAuthToken string `json:"user_auth_token"`
+	}
+	if resp.StatusCode != http.StatusOK || resp.UnmarshalJson(&result) != nil {
+		return "", invalidResponseError(endpoint, "invalid authorization response")
+	}
+	token := strings.TrimSpace(result.Token)
+	if token == "" {
+		token = strings.TrimSpace(result.UserAuthToken)
+	}
+	if token == "" {
+		return "", invalidResponseError(endpoint, "missing user token")
+	}
+	return token, nil
+}
+
 // LoginWithToken validates a user token and refreshes the authenticated session.
 func (c *Client) LoginWithToken(token string) (*LoginResponse, error) {
 	result, err := c.loginWithParams(map[string]string{

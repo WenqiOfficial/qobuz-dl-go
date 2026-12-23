@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -44,7 +45,7 @@ func setupAccountCLI(t *testing.T, account config.Account, server *httptest.Serv
 				}
 				return store.saveErr
 			},
-			FetchSecretCandidates: func(string, bool, func(string)) (string, []api.SecretCandidate, error) {
+			FetchSecretCandidates: func(context.Context, string, bool, func(string)) (string, []api.SecretCandidate, error) {
 				t.Error("unexpected app credential discovery")
 				return "", nil, errors.New("unexpected discovery")
 			},

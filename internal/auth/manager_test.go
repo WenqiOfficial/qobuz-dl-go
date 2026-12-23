@@ -54,7 +54,7 @@ func newTestEnv(t *testing.T, handler http.HandlerFunc, account *config.Account,
 			env.Saves.Add(1)
 			return nil
 		},
-		FetchSecretCandidates: func(proxyURL string, useProxySite bool, observeBundle func(string)) (string, []api.SecretCandidate, error) {
+		FetchSecretCandidates: func(_ context.Context, proxyURL string, useProxySite bool, observeBundle func(string)) (string, []api.SecretCandidate, error) {
 			env.Fetches.Add(1)
 			env.FetchProxy = proxyURL
 			env.FetchUseProxy = useProxySite
@@ -657,14 +657,37 @@ func TestBundleFingerprintFollowsAccountSave(t *testing.T) {
 	}
 }
 
+func TestPreparePinnedAppValidatesSavedToken(t *testing.T) {
+	account := &config.Account{
+		AppID: "old-app", AppSecret: "old-secret", UserToken: "saved-token",
+		Email: "test@example.test", Password: "saved-password",
+	}
+	env := newTestEnv(t, func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/track/getFileUrl" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if request.Header.Get("X-App-Id") != "new-app" || request.Header.Get("X-User-Auth-Token") != "saved-token" || request.URL.RawQuery != "" {
+			t.Error("expected only a token check under the pinned app")
+		}
+		io.WriteString(writer, `{"user_auth_token":"verified-token"}`)
+	}, account, Options{AppID: "new-app", Save: true})
+	_, result, err := env.Manager.Prepare()
+	if err != nil || result.UserToken != "verified-token" || result.TokenAppID != "new-app" || env.Saves.Load() != 1 {
+		t.Fatalf("saved token was not verified and rebound: %v", err)
+	}
+}
+
 func TestCheckCredentialsBeforeApplyingAppChange(t *testing.T) {
 	for _, scenario := range []struct {
 		name, token string
 		reject      bool
+		discover    bool
 	}{
 		{name: "signed out"},
 		{name: "current token", token: "saved-token"},
 		{name: "rejected token", token: "saved-token", reject: true},
+		{name: "rejected token with no pinned secret", token: "saved-token", reject: true, discover: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			account := config.Account{AppID: "old-app", AppSecret: "old-secret", UserToken: scenario.token}
@@ -687,6 +710,9 @@ func TestCheckCredentialsBeforeApplyingAppChange(t *testing.T) {
 				}
 				_, _ = io.WriteString(writer, `{"user_auth_token":"verified-token"}`)
 			}, &account, Options{AppID: "new-app", AppSecret: "new-secret", Save: true})
+			if scenario.discover {
+				env.Manager.options.AppSecret = ""
+			}
 			err := env.Manager.CheckCredentials(t.Context())
 			if env.Saves.Load() != 0 || logins.Load() > 1 {
 				t.Fatal("credential check saved or repeated login")
@@ -776,10 +802,10 @@ func TestPreparePromptsForMissingCredentials(t *testing.T) {
 			loginPassword = request.URL.Query().Get("password")
 			_, _ = writer.Write([]byte(`{"user_auth_token":"prompted-token","user":{"id":42,"email":"typed@example.com"}}`))
 		}
-	}, &config.Account{AppID: "app-id", AppSecret: "secret"}, Options{
+	}, &config.Account{AppID: "app-id", AppSecret: "secret", Password: "orphaned-password"}, Options{
 		AllowPrompt:      true,
 		DisableProxySite: true,
-		Input:            strings.NewReader("typed@example.com\nprompted-password\n"),
+		Input:            strings.NewReader("typed@example.com\n prompted-password \r\n"),
 		Output:           output,
 		Quiet:            false,
 	})
@@ -788,10 +814,10 @@ func TestPreparePromptsForMissingCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare() error = %v", err)
 	}
-	if loginEmail != "typed@example.com" || loginPassword != "prompted-password" {
+	if loginEmail != "typed@example.com" || loginPassword != " prompted-password " {
 		t.Fatalf("login credentials = %q/%q", loginEmail, loginPassword)
 	}
-	if client.UserToken != "prompted-token" || account.Email != "typed@example.com" || account.Password != "prompted-password" {
+	if client.UserToken != "prompted-token" || account.Email != "typed@example.com" || account.Password != " prompted-password " {
 		t.Fatalf("client token = %q, account = %+v", client.UserToken, account)
 	}
 	if !strings.Contains(output.String(), "Email:") || !strings.Contains(output.String(), "Password:") {

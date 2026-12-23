@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -46,8 +47,8 @@ func FetchSecrets(proxyURL string, useProxySite bool) (string, []string, error) 
 }
 
 // FetchSecretCandidates optionally reports the SHA-256 of each downloaded player bundle.
-func FetchSecretCandidates(proxyURL string, useProxySite bool, observeBundle func(string)) (string, []SecretCandidate, error) {
-	appID, candidates, _, err := fetchPlayerCredentials(proxyURL, useProxySite, observeBundle)
+func FetchSecretCandidates(ctx context.Context, proxyURL string, useProxySite bool, observeBundle func(string)) (string, []SecretCandidate, error) {
+	appID, candidates, _, err := fetchPlayerCredentials(ctx, proxyURL, useProxySite, observeBundle)
 	return appID, candidates, err
 }
 
@@ -63,10 +64,10 @@ func FetchSecretsAndPrivateKey(proxyURL string, useProxySite bool) (string, []st
 
 // FetchSecretCandidatesAndPrivateKey scrapes app_id, ordered secrets and OAuth private_key.
 func FetchSecretCandidatesAndPrivateKey(proxyURL string, useProxySite bool) (string, []SecretCandidate, string, error) {
-	return fetchPlayerCredentials(proxyURL, useProxySite, nil)
+	return fetchPlayerCredentials(context.Background(), proxyURL, useProxySite, nil)
 }
 
-func fetchPlayerCredentials(proxyURL string, useProxySite bool, observeBundle func(string)) (string, []SecretCandidate, string, error) {
+func fetchPlayerCredentials(ctx context.Context, proxyURL string, useProxySite bool, observeBundle func(string)) (string, []SecretCandidate, string, error) {
 	client := req.NewClient()
 	if proxyURL != "" {
 		client.SetProxyURL(proxyURL)
@@ -75,23 +76,23 @@ func fetchPlayerCredentials(proxyURL string, useProxySite bool, observeBundle fu
 	if useProxySite {
 		proxySite = "https://play-qobuz.wenqi.icu"
 	}
-	return fetchPlayerCredentialsFromHosts(client, proxySite, "https://play.qobuz.com", observeBundle)
+	return fetchPlayerCredentialsFromHosts(ctx, client, proxySite, "https://play.qobuz.com", observeBundle)
 }
 
-func fetchPlayerCredentialsFromHosts(client *req.Client, proxySite, directSite string, observeBundle func(string)) (string, []SecretCandidate, string, error) {
+func fetchPlayerCredentialsFromHosts(ctx context.Context, client *req.Client, proxySite, directSite string, observeBundle func(string)) (string, []SecretCandidate, string, error) {
 	if proxySite != "" {
-		appID, secrets, privateKey, err := fetchSecretCandidatesFromHost(client, proxySite, observeBundle)
-		if err == nil || errors.Is(err, ErrRateLimited) {
+		appID, secrets, privateKey, err := fetchSecretCandidatesFromHost(ctx, client, proxySite, observeBundle)
+		if err == nil || ctx.Err() != nil || errors.Is(err, ErrRateLimited) {
 			return appID, secrets, privateKey, err
 		}
 	}
 
-	return fetchSecretCandidatesFromHost(client, directSite, observeBundle)
+	return fetchSecretCandidatesFromHost(ctx, client, directSite, observeBundle)
 }
 
 // fetchSecretsFromHost fetches secrets from a specific host.
 func fetchSecretsFromHost(client *req.Client, baseURL string) (string, []string, string, error) {
-	appID, candidates, privateKey, err := fetchSecretCandidatesFromHost(client, baseURL, nil)
+	appID, candidates, privateKey, err := fetchSecretCandidatesFromHost(context.Background(), client, baseURL, nil)
 	secrets := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
 		secrets = append(secrets, candidate.Value)
@@ -99,9 +100,9 @@ func fetchSecretsFromHost(client *req.Client, baseURL string) (string, []string,
 	return appID, secrets, privateKey, err
 }
 
-func fetchSecretCandidatesFromHost(client *req.Client, baseURL string, observeBundle func(string)) (string, []SecretCandidate, string, error) {
+func fetchSecretCandidatesFromHost(ctx context.Context, client *req.Client, baseURL string, observeBundle func(string)) (string, []SecretCandidate, string, error) {
 	// 1. Get Login Page to find bundle URL
-	resp, err := client.R().Get(baseURL + "/login")
+	resp, err := client.R().SetContext(ctx).Get(baseURL + "/login")
 	if err := checkResponse(resp, err, "player/login"); err != nil {
 		return "", nil, "", err
 	}
@@ -119,7 +120,7 @@ func fetchSecretCandidatesFromHost(client *req.Client, baseURL string, observeBu
 	}
 
 	// 2. Get Bundle JS
-	resp, err = client.R().Get(bundleURL)
+	resp, err = client.R().SetContext(ctx).Get(bundleURL)
 	if err := checkResponse(resp, err, "player/bundle"); err != nil {
 		return "", nil, "", err
 	}

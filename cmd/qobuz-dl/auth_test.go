@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -64,7 +65,7 @@ func setupAuthDoctorTest(t *testing.T, handler http.HandlerFunc, account *config
 				env.Saves.Add(1)
 				return nil
 			},
-			FetchSecretCandidates: func(_ string, _ bool, observeBundle func(string)) (string, []api.SecretCandidate, error) {
+			FetchSecretCandidates: func(_ context.Context, _ string, _ bool, observeBundle func(string)) (string, []api.SecretCandidate, error) {
 				env.Fetches.Add(1)
 				if env.FetchFunc != nil {
 					return env.FetchFunc(observeBundle)

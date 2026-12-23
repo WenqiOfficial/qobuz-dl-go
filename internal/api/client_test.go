@@ -31,6 +31,8 @@ func TestValidateSecretDetailedStatusMatrix(t *testing.T) {
 		wantKind   ErrorKind
 	}{
 		{name: "success", statusCode: http.StatusOK, body: `{"url":"https://example.com/track"}`, want: SecretStatusValid},
+		{name: "empty response", statusCode: http.StatusOK, body: `{}`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
+		{name: "proxy page", statusCode: http.StatusOK, body: `<html>upstream error</html>`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
 		{name: "bad signature", statusCode: http.StatusBadRequest, body: `{"status":"error","code":400,"message":"Invalid Request Signature"}`, want: SecretStatusInvalid, wantKind: ErrorKindInvalidSecret},
 		{name: "authentication required", statusCode: http.StatusUnauthorized, body: `{"status":"error","code":401,"message":"User authentication is required"}`, want: SecretStatusValid},
 		{name: "subscription forbidden", statusCode: http.StatusForbidden, body: `{"message":"Forbidden"}`, want: SecretStatusValid},
@@ -114,6 +116,7 @@ func TestLoginRejectsNonJSONAndEmptyToken(t *testing.T) {
 		{name: "html", contentType: "text/html", body: `<html><body>proxy error</body></html>`},
 		{name: "json html", contentType: "application/json", body: `<html><body>proxy error</body></html>`},
 		{name: "empty token", contentType: "application/json", body: `{"user_auth_token":"","user":{"id":1}}`},
+		{name: "unusable token", contentType: "application/json", body: `{"user_auth_token":"first\r\nsecond"}`},
 	}
 
 	for _, test := range tests {
@@ -312,8 +315,8 @@ func TestLoginErrorsKeepCredentialsOutOfDiagnostics(t *testing.T) {
 	}
 }
 
-func TestQualityFallbackStopsOnAuthAndRateLimitErrors(t *testing.T) {
-	for _, statusCode := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests} {
+func TestQualityFallbackStopsOnInvalidResponseOrServiceFailure(t *testing.T) {
+	for _, statusCode := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusBadGateway} {
 		t.Run(fmt.Sprintf("status_%d", statusCode), func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -388,6 +391,35 @@ func TestAPIErrorsExposeEndpointAndStatus(t *testing.T) {
 	var statusErr *StatusError
 	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusNotFound || statusErr.Endpoint != "track/get" || statusErr.Message != "Track not found" {
 		t.Fatalf("error = %#v; want structured not-found error", err)
+	}
+}
+
+func TestCatalogRejectsMissingResultsAndAcceptsEmptyLists(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "text/plain")
+		switch request.URL.Path {
+		case "/album/get":
+			fmt.Fprint(writer, "<html>proxy error</html>")
+		case "/track/get":
+			fmt.Fprint(writer, `{"status":"error"}`)
+		case "/album/search":
+			fmt.Fprint(writer, `{"albums":{"items":[]}}`)
+		default:
+			fmt.Fprint(writer, `{}`)
+		}
+	}))
+	defer server.Close()
+	client := newTestClient(server.URL)
+	_, albumErr := client.GetAlbum("123")
+	_, trackErr := client.GetTrack("456")
+	_, searchErr := client.SearchTracks("test", 1)
+	for _, err := range []error{albumErr, trackErr, searchErr} {
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("expected invalid response, got %v", err)
+		}
+	}
+	if result, err := client.SearchAlbums("test", 1); err != nil || result.Albums.Items == nil {
+		t.Fatalf("expected a valid empty result, got %+v, %v", result, err)
 	}
 }
 

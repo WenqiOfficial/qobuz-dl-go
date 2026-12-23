@@ -58,7 +58,7 @@ type Options struct {
 type Dependencies struct {
 	LoadAccount           func() (*config.Account, error)
 	SaveAccount           func(*config.Account) error
-	FetchSecretCandidates func(proxyURL string, useProxySite bool, observeBundle func(string)) (string, []api.SecretCandidate, error)
+	FetchSecretCandidates func(ctx context.Context, proxyURL string, useProxySite bool, observeBundle func(string)) (string, []api.SecretCandidate, error)
 	NewClient             func(appID, appSecret string) (*api.Client, error)
 	OpenBrowser           func(string) error
 	Sleep                 func(time.Duration)
@@ -183,6 +183,7 @@ func (m *Manager) prepare(ctx context.Context, browser *oauthConfig) (*api.Clien
 	if err := m.prepareApplication(ctx); err != nil {
 		return nil, nil, err
 	}
+	m.discardRotatedToken()
 	if browser != nil {
 		if err := m.loginWithBrowser(ctx, *browser); err != nil {
 			return nil, nil, err
@@ -223,24 +224,23 @@ func (m *Manager) PrepareDiagnostics() (*api.Client, *config.Account, error) {
 	if err := m.prepareApplication(context.Background()); err != nil {
 		return nil, nil, err
 	}
+	m.discardRotatedToken()
+	m.syncAccountCredentials()
 	return m.client, m.account, nil
 }
 
 func (m *Manager) CheckCredentials(ctx context.Context) error {
-	if strings.TrimSpace(m.options.Email) != "" {
-		return m.prepareApplication(ctx)
-	}
-	if err := m.loadAccount(); err != nil {
+	if err := m.prepareApplication(ctx); err != nil {
 		return err
+	}
+	if strings.TrimSpace(m.options.Email) != "" {
+		return nil
 	}
 	token := strings.TrimSpace(m.options.Token)
 	if token == "" {
 		token = m.account.UserToken
 	}
 	usingSavedToken := token == m.account.UserToken
-	if err := m.prepareApplication(ctx); err != nil {
-		return err
-	}
 	if token != "" {
 		response, err := m.validateTokenWithAppAffinity(ctx, token)
 		if err != nil {
@@ -269,6 +269,14 @@ func (m *Manager) ValidateUserToken(token string) (*api.LoginResponse, error) {
 		m.state = StateTokenValid
 	}
 	return response, err
+}
+
+// Automatic app rotation invalidates the saved session. A pinned app must
+// instead be checked against the selected token, even if its secret was missing.
+func (m *Manager) discardRotatedToken() {
+	if strings.TrimSpace(m.options.AppID) == "" && m.client.AppID != m.account.AppID {
+		m.clearToken()
+	}
 }
 
 func (m *Manager) syncAccountCredentials() {
@@ -354,7 +362,7 @@ func (m *Manager) prepareAppCredentials(ctx context.Context) (*api.Client, error
 
 func (m *Manager) refreshAppCredentials(ctx context.Context, pinnedAppID string) (*api.Client, error) {
 	m.print("App credentials are missing or invalid. Fetching fresh credentials...")
-	fetchedID, candidates, fetchErr := m.deps.FetchSecretCandidates(m.options.ProxyURL, !m.options.DisableProxySite, func(digest string) {
+	fetchedID, candidates, fetchErr := m.deps.FetchSecretCandidates(ctx, m.options.ProxyURL, !m.options.DisableProxySite, func(digest string) {
 		m.observedBundleSHA256 = digest
 	})
 	if err := ctx.Err(); err != nil {
@@ -370,10 +378,6 @@ func (m *Manager) refreshAppCredentials(ctx context.Context, pinnedAppID string)
 	if targetAppID == "" {
 		targetAppID = fetchedID
 	}
-	if targetAppID != m.account.AppID {
-		m.clearToken()
-	}
-
 	client, err := m.newClient(targetAppID, "")
 	if err != nil {
 		return nil, err
@@ -382,9 +386,10 @@ func (m *Manager) refreshAppCredentials(ctx context.Context, pinnedAppID string)
 	if err != nil {
 		return nil, fmt.Errorf("validate refreshed app credentials: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	client.AppSecret = validSecret
-	m.account.AppID = targetAppID
-	m.account.AppSecret = validSecret
 	m.client = client
 	m.state = StateSecretValid
 	return client, nil
@@ -500,12 +505,12 @@ func (m *Manager) validateTokenWithAppAffinity(ctx context.Context, token string
 
 func (m *Manager) resolveLoginCredentials() (string, string) {
 	email := strings.TrimSpace(m.options.Email)
+	savedEmail := strings.TrimSpace(m.account.Email)
 	if email == "" {
-		email = m.account.Email
+		email = savedEmail
 	}
 	password := m.options.Password
-	if password == "" && (strings.TrimSpace(m.options.Email) == "" ||
-		strings.EqualFold(strings.TrimSpace(m.options.Email), strings.TrimSpace(m.account.Email))) {
+	if password == "" && savedEmail != "" && strings.EqualFold(email, savedEmail) {
 		password = m.account.Password
 	}
 	return email, password
@@ -569,13 +574,13 @@ func (m *Manager) readSecret(reader *bufio.Reader, prompt string) (string, error
 		if err != nil {
 			return "", err
 		}
-		return strings.TrimSpace(string(secret)), nil
+		return string(secret), nil
 	}
 	value, err := reader.ReadString('\n')
 	if err != nil && strings.TrimSpace(value) == "" {
 		return "", err
 	}
-	return strings.TrimSpace(value), nil
+	return strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r"), nil
 }
 
 func (m *Manager) updateAccountFromToken(response *api.LoginResponse, usingSavedToken bool) {

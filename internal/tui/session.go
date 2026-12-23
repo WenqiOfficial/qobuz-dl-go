@@ -24,6 +24,19 @@ const (
 	manageApp
 )
 
+func (lang language) explainAuth(err error) string {
+	var status *api.StatusError
+	if errors.Is(err, api.ErrInvalidResponse) && errors.As(err, &status) {
+		switch status.Endpoint {
+		case "track/getFileUrl":
+			return fmt.Sprintf(lang.tr("应用验证响应异常 · HTTP %d"), status.Code)
+		case "user/login":
+			return fmt.Sprintf(lang.tr("登录响应异常 · HTTP %d"), status.Code)
+		}
+	}
+	return lang.explain(err)
+}
+
 func (lang language) explain(err error) string {
 	var fileError *os.PathError
 	switch {
@@ -64,7 +77,7 @@ func (lang language) explain(err error) string {
 	case errors.Is(err, api.ErrNotFound):
 		return lang.tr("找不到该资源")
 	case errors.Is(err, api.ErrInvalidResponse):
-		return lang.tr("响应异常，请检查代理设置")
+		return lang.tr("服务返回的数据格式异常")
 	case errors.Is(err, context.Canceled):
 		return lang.tr("已取消")
 	default:
@@ -99,6 +112,12 @@ func (ui *app) sessionLabel() string {
 
 func (ui *app) manager(options auth.Options) *auth.Manager {
 	snapshot := ui.user
+	// Only the explicit sign-in that selected this draft needs to verify it
+	// after login. Never carry it into browser or background session saves.
+	if draft := ui.temporaryApp; draft != nil && (options.Email != "" || options.Token != "") &&
+		options.AppID == draft.id && options.AppSecret == draft.secret {
+		snapshot.PendingAppID, snapshot.PendingAppSecret = draft.id, draft.secret
+	}
 	options.Save = false
 	options.DisableProxySite = options.DisableProxySite || ui.prefs.NoCDN
 	return auth.NewManagerWithDependencies(options, auth.Dependencies{
@@ -121,13 +140,18 @@ func (ui *app) wait(title string, work func() func()) {
 }
 
 func (ui *app) withLogin(next func()) {
+	ui.startLogin(next, func() { ui.signIn(ui.tr("登录后继续"), next) })
+}
+
+func (ui *app) startLogin(next, onBack func()) {
 	if ui.client != nil && ui.check.token != expiredToken {
 		next()
 		return
 	}
 	options := ui.options
 	if ui.needsPassword(options) {
-		ui.password(options, next)
+		ui.popup = ui.credentials(options, manualLogin, next)
+		ui.popup.onBack = onBack
 		return
 	}
 	if options.Email == "" && options.Token == "" && ui.user.UserToken == "" &&
@@ -141,6 +165,9 @@ func (ui *app) withLogin(next func()) {
 	} else if options.Email != "" {
 		mode = manualLogin
 	}
+	if mode != restoreLogin {
+		options = ui.withPendingApp(options)
+	}
 	ui.authenticate(options, mode, next)
 }
 
@@ -150,10 +177,7 @@ func (ui *app) signIn(note string, next func()) {
 	ui.choose(ui.tr("登录 Qobuz"), note,
 		row{ui.tr("Token 登录"), "", func() { ui.popup = ui.credentials(options, tokenLogin, next) }},
 		row{ui.tr("邮箱和密码"), "", func() {
-			ui.prompt(ui.tr("邮箱"), "", "", false, func(value string) {
-				options.Email = strings.TrimSpace(value)
-				ui.password(options, next)
-			})
+			ui.popup = ui.credentials(options, manualLogin, next)
 			ui.popup.onBack = func() { ui.signIn(note, next) }
 		}},
 		row{ui.tr("浏览器登录 · OAuth"), "", func() {
@@ -167,23 +191,7 @@ func (ui *app) signIn(note string, next func()) {
 
 func (ui *app) needsPassword(options auth.Options) bool {
 	return options.Email != "" && options.Password == "" &&
-		(!strings.EqualFold(ui.user.Email, options.Email) || ui.user.Password == "")
-}
-
-func (ui *app) password(options auth.Options, next func()) {
-	origin := ui.popup
-	ui.prompt(ui.tr("密码"), options.Email, "", true, func(password string) {
-		options.Password = password
-		ui.popup = origin
-		ui.authenticate(options, manualLogin, next)
-	})
-	ui.popup.onBack = func() {
-		if origin != nil {
-			ui.popup = origin
-		} else {
-			ui.signIn("", next)
-		}
-	}
+		(!strings.EqualFold(strings.TrimSpace(ui.user.Email), strings.TrimSpace(options.Email)) || ui.user.Password == "")
 }
 
 func (ui *app) useSession(manager *auth.Manager, save bool) {
@@ -192,7 +200,13 @@ func (ui *app) useSession(manager *auth.Manager, save bool) {
 	if save && manager.SavePrepared() != nil {
 		save = false
 	}
-	ui.client, ui.user, ui.persist = manager.Client(), *manager.Account(), save
+	user := *manager.Account()
+	if !save {
+		// A temporary login may consume the draft in its own copy. Later
+		// saves must still preserve the last draft actually stored on disk.
+		user.PendingAppID, user.PendingAppSecret = ui.user.PendingAppID, ui.user.PendingAppSecret
+	}
+	ui.client, ui.user, ui.persist = manager.Client(), user, save
 	ui.check = checkResult(manager, nil)
 	if manager.State() == auth.StateUnauthenticated {
 		ui.client = nil
@@ -203,7 +217,7 @@ func (ui *app) useSession(manager *auth.Manager, save bool) {
 func (ui *app) authenticate(options auth.Options, mode loginMode, next func()) {
 	origin := ui.popup
 	missingID := options.AppSecret != "" && options.AppID == "" && ui.user.AppID == ""
-	if origin == nil && (mode == tokenLogin || missingID) {
+	if origin == nil && (mode == tokenLogin || mode == manualLogin || missingID) {
 		origin = ui.credentials(options, mode, next)
 	}
 	if missingID {
@@ -235,14 +249,12 @@ func (ui *app) authenticate(options auth.Options, mode loginMode, next func()) {
 				if mode == restoreLogin {
 					ui.check = checkResult(manager, err)
 				}
-				if mode == manualLogin && errors.Is(err, api.ErrBadCredentials) {
-					options.Password = ""
-					ui.popup = origin
-					ui.password(options, next)
-					ui.popup.note = ui.tr("邮箱或密码错误 · ") + options.Email
-				} else if origin != nil && origin.form != nil {
+				if origin != nil && origin.form != nil {
 					ui.popup = origin
 					origin.credentialError(err, ui.language)
+					if mode == manageApp {
+						ui.confirmPendingApp(origin, options, err)
+					}
 				} else if errors.Is(err, api.ErrAppIDRejected) || errors.Is(err, api.ErrInvalidSecret) {
 					if mode == restoreLogin && ui.user.UserToken != "" {
 						options.Token, mode = ui.user.UserToken, tokenLogin
@@ -252,11 +264,14 @@ func (ui *app) authenticate(options auth.Options, mode loginMode, next func()) {
 				} else if errors.Is(err, auth.ErrLoginRequired) || errors.Is(err, api.ErrBadCredentials) || errors.Is(err, api.ErrTokenInvalid) {
 					ui.signIn(ui.explain(err), next)
 				} else {
-					ui.notify(ui.explain(err))
+					ui.notify(ui.explainAuth(err))
 				}
 				return
 			}
 			use := func(save bool) {
+				if mode == manageApp || mode == tokenLogin || mode == manualLogin {
+					ui.consumePendingApp(manager.Account())
+				}
 				ui.useSession(manager, save)
 				next()
 				ui.startNext()
@@ -319,7 +334,7 @@ func (ui *app) accountRows() []row {
 	} else if !ui.hasAccount() || startup {
 		items = append(items, row{ui.tr("登录"), "", guard(func() {
 			if startup {
-				ui.withLogin(ready)
+				ui.startLogin(ready, nil)
 				return
 			}
 			ui.signIn("", ready)
@@ -329,17 +344,21 @@ func (ui *app) accountRows() []row {
 	if startup {
 		manageLabel = ui.tr("高级登录选项")
 	}
+	manageDetail := ""
+	if id, _ := ui.pendingApp(); id != "" {
+		manageDetail = ui.tr("待验证")
+	}
 	items = append(items, row{ui.tr("检查连接"), "", ui.diagnose},
-		row{manageLabel, "", guard(func() {
+		row{manageLabel, manageDetail, guard(func() {
 			options := ui.options
-			if options.Token != "" {
-				ui.popup = ui.credentials(options, tokenLogin, ready)
+			if startup {
+				mode := manualLogin
+				if options.Token != "" {
+					mode = tokenLogin
+				}
+				ui.popup = ui.credentials(options, mode, ready)
 				ui.popup.form.expanded = true
 				ui.popup.focusControl(appIDField)
-				return
-			}
-			if options.Email != "" {
-				ui.popup = ui.credentials(options, manualLogin, ready)
 				return
 			}
 			options.Password = ""
@@ -350,7 +369,7 @@ func (ui *app) accountRows() []row {
 			options := ui.options
 			if ui.user.Email != "" && ui.user.Password != "" {
 				options.Email = ui.user.Email
-				ui.authenticate(options, manualLogin, ready)
+				ui.popup = ui.credentials(options, manualLogin, ready)
 				return
 			}
 			options.Token = ui.user.UserToken
@@ -388,7 +407,8 @@ func (ui *app) logout() {
 		}
 		ui.user = *saved
 	} else {
-		ui.user = config.Account{AppID: ui.user.AppID, AppSecret: ui.user.AppSecret}
+		ui.user = config.Account{AppID: ui.user.AppID, AppSecret: ui.user.AppSecret,
+			PendingAppID: ui.user.PendingAppID, PendingAppSecret: ui.user.PendingAppSecret}
 	}
 	ui.client = nil
 	ui.check = accountCheck{}
@@ -436,7 +456,11 @@ func checkResult(manager *auth.Manager, err error) accountCheck {
 }
 
 func (ui *app) diagnose() {
-	manager := ui.manager(ui.options)
+	options := ui.options
+	if !ui.hasAccount() || options.Email != "" || options.Token != "" {
+		options = ui.withPendingApp(options)
+	}
+	manager := ui.manager(options)
 	previous := ui.client
 	ctx, cancel := context.WithCancel(ui.ctx)
 	ui.wait(ui.tr("正在检查连接"), func() func() {
@@ -449,7 +473,7 @@ func (ui *app) diagnose() {
 			}
 			ui.check = checkResult(manager, err)
 			if err != nil {
-				ui.notify(ui.explain(err))
+				ui.notify(ui.explainAuth(err))
 			} else if ui.check.token == "" {
 				ui.notify(ui.tr("应用凭证有效"))
 			} else {

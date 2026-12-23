@@ -83,6 +83,7 @@ type app struct {
 
 	options          auth.Options
 	user             config.Account
+	temporaryApp     *appDraft
 	client           *api.Client
 	clientUsed       bool
 	check            accountCheck

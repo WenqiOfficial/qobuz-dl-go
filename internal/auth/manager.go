@@ -165,7 +165,7 @@ func (m *Manager) PrepareContext(ctx context.Context) (*api.Client, *config.Acco
 	return m.prepare(ctx, nil)
 }
 
-func (m *Manager) prepareApplication(ctx context.Context) error {
+func (m *Manager) initialize(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -175,21 +175,38 @@ func (m *Manager) prepareApplication(ctx context.Context) error {
 	if err := m.loadAccount(); err != nil {
 		return fmt.Errorf("load account %s: %w", config.GetAccountPath(), err)
 	}
-	_, err := m.prepareAppCredentials(ctx)
+	return nil
+}
+
+func (m *Manager) prepareApplication(ctx context.Context) error {
+	if err := m.initialize(ctx); err != nil {
+		return err
+	}
+	_, err := m.prepareAppCredentials(ctx, false)
 	return err
 }
 
 func (m *Manager) prepare(ctx context.Context, browser *oauthConfig) (*api.Client, *config.Account, error) {
-	if err := m.prepareApplication(ctx); err != nil {
+	if err := m.initialize(ctx); err != nil {
 		return nil, nil, err
 	}
-	m.discardRotatedToken()
-	if browser != nil {
-		if err := m.loginWithBrowser(ctx, *browser); err != nil {
+	if browser == nil && m.pendingAppSelected() {
+		if err := m.loginWithPendingApp(ctx); err != nil {
 			return nil, nil, err
 		}
-	} else if err := m.ensureUserAuthentication(ctx); err != nil {
-		return nil, nil, err
+	} else {
+		restoring := browser == nil && m.options.Email == "" && m.options.Password == "" && m.options.Token == ""
+		if _, err := m.prepareAppCredentials(ctx, restoring); err != nil {
+			return nil, nil, err
+		}
+		m.discardRotatedToken()
+		if browser != nil {
+			if err := m.loginWithBrowser(ctx, *browser); err != nil {
+				return nil, nil, err
+			}
+		} else if err := m.ensureUserAuthentication(ctx); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -201,6 +218,41 @@ func (m *Manager) prepare(ctx context.Context, browser *oauthConfig) (*api.Clien
 		}
 	}
 	return m.client, m.account, nil
+}
+
+func (m *Manager) pendingAppSelected() bool {
+	return (strings.TrimSpace(m.options.Email) != "" || strings.TrimSpace(m.options.Token) != "") &&
+		m.account.PendingAppID != "" && m.options.AppID == m.account.PendingAppID &&
+		m.account.PendingAppSecret != "" && m.options.AppSecret == m.account.PendingAppSecret
+}
+
+// A user-confirmed draft may have failed the anonymous media check. Test
+// this exact pair in a signed-in session before adopting either credential.
+func (m *Manager) loginWithPendingApp(ctx context.Context) error {
+	attempt := *m
+	attempt.options.Server = false // A draft requires sign-in even when serve allows anonymous access.
+	account := *m.account
+	attempt.account = &account
+	client, err := attempt.newClient(m.options.AppID, m.options.AppSecret)
+	if err != nil {
+		return err
+	}
+	attempt.client = client
+	if err := attempt.ensureUserAuthentication(ctx); err != nil {
+		return err
+	}
+	if (attempt.state != StateAuthenticated && attempt.state != StateTokenValid) || client.UserToken == "" {
+		return ErrLoginRequired
+	}
+	if status, err := attempt.validateSecretWithRetry(ctx, client); status != api.SecretStatusValid {
+		return fmt.Errorf("check app credentials after sign-in: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	account.PendingAppID, account.PendingAppSecret = "", ""
+	*m.account, m.client, m.state = account, client, attempt.state
+	return nil
 }
 
 func (m *Manager) SavePrepared() error {
@@ -311,7 +363,7 @@ func (m *Manager) loadAccount() error {
 	return nil
 }
 
-func (m *Manager) prepareAppCredentials(ctx context.Context) (*api.Client, error) {
+func (m *Manager) prepareAppCredentials(ctx context.Context, restoring bool) (*api.Client, error) {
 	m.observedBundleSHA256 = ""
 	appID := strings.TrimSpace(m.options.AppID)
 	appSecret := strings.TrimSpace(m.options.AppSecret)
@@ -337,7 +389,17 @@ func (m *Manager) prepareAppCredentials(ctx context.Context) (*api.Client, error
 	m.client = client
 	m.state = StateAppCredentials
 
+	// Repeat a successful signed-in check with the same bound pair on
+	// restore. Never lend a saved token to a new app or an explicit login.
+	bound := restoring && m.account.UserToken != "" &&
+		appID == m.account.TokenAppID && appSecret != "" && appSecret == m.account.TokenAppSecret
+	if bound {
+		client.SetUserToken(m.account.UserToken)
+	}
 	status, validationErr := m.validateSecretWithRetry(ctx, client)
+	if bound {
+		client.SetUserToken("")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

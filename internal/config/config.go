@@ -30,15 +30,17 @@ type Config struct {
 
 // Account holds user authentication credentials.
 type Account struct {
-	Email          string   `json:"email"`
-	Password       string   `json:"password"`
-	UserToken      string   `json:"user_auth_token"`
-	TokenAppID     string   `json:"token_app_id,omitempty"`
-	TokenAppSecret string   `json:"token_app_secret,omitempty"`
-	AppID          string   `json:"app_id"`
-	AppSecret      string   `json:"app_secret"`
-	UserID         int      `json:"user_id"`
-	PendingSecrets []string `json:"-"` // Temporary storage, not persisted to disk
+	Email            string   `json:"email"`
+	Password         string   `json:"password"`
+	UserToken        string   `json:"user_auth_token"`
+	TokenAppID       string   `json:"token_app_id,omitempty"`
+	TokenAppSecret   string   `json:"token_app_secret,omitempty"`
+	AppID            string   `json:"app_id"`
+	AppSecret        string   `json:"app_secret"`
+	PendingAppID     string   `json:"pending_app_id,omitempty"`
+	PendingAppSecret string   `json:"pending_app_secret,omitempty"`
+	UserID           int      `json:"user_id"`
+	PendingSecrets   []string `json:"-"` // Temporary storage, not persisted to disk
 
 	LastBundleSHA256 string `json:"last_bundle_sha256,omitempty"`
 }
@@ -139,6 +141,17 @@ func SaveAccount(acc *Account) error {
 	return saveAccount(GetAccountPath(), acc)
 }
 
+// SavePendingApp only changes the draft for a future interactive sign-in.
+// Never write a temporary session or rebind an existing token to an unchecked app.
+func SavePendingApp(id, secret string) error {
+	acc, err := LoadAccount()
+	if err != nil {
+		return err
+	}
+	acc.PendingAppID, acc.PendingAppSecret = id, secret
+	return SaveAccount(acc)
+}
+
 func saveAccount(path string, acc *Account) error {
 	data, err := marshalAccount(acc)
 	if err != nil {
@@ -172,6 +185,7 @@ func marshalAccount(acc *Account) ([]byte, error) {
 	stored.UserToken = obfuscateCredential(stored.UserToken)
 	stored.TokenAppSecret = obfuscateCredential(stored.TokenAppSecret)
 	stored.AppSecret = obfuscateCredential(stored.AppSecret)
+	stored.PendingAppSecret = obfuscateCredential(stored.PendingAppSecret)
 	return json.MarshalIndent(&stored, "", "  ")
 }
 
@@ -192,6 +206,9 @@ func unmarshalAccount(data []byte) (*Account, error) {
 	}
 	if acc.AppSecret, err = deobfuscateCredential(acc.AppSecret); err != nil {
 		return nil, fmt.Errorf("decode account app secret: %w", err)
+	}
+	if acc.PendingAppSecret, err = deobfuscateCredential(acc.PendingAppSecret); err != nil {
+		return nil, fmt.Errorf("decode pending app secret: %w", err)
 	}
 	if acc.TokenAppSecret, err = deobfuscateCredential(acc.TokenAppSecret); err != nil {
 		return nil, fmt.Errorf("decode token app secret: %w", err)

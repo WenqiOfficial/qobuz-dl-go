@@ -92,15 +92,33 @@ checking the original token before accepting the new binding. With a pending
 can be saved while signed out. The connection check displays its results
 without adopting the prepared client or saving the account.
 
+If a custom app check fails, the user can explicitly keep the submitted App ID
+and optional secret in `pending_app_id` and `pending_app_secret`. The pending
+secret uses the same obfuscation as the active secret. This action preserves
+the current credentials and token binding. Temporary sessions keep this draft
+in memory. The TUI offers it on the next email or token form unless startup
+flags specify an app.
+
+An explicit email or token login with the exact complete pending pair checks
+the app signature after obtaining a session. A failed check discards the new
+session. Restoring a verified session can send its saved token on the app check
+only when both the App ID and secret match the recorded issuing pair.
+Background restores never select a draft. An anonymous server session cannot
+promote a draft. The initial signature check for browser sign-in, connection
+checks and diagnostics always omits the saved token. The separate token check
+in account diagnostics still validates the requested session.
+
 ## Secret validation
 
 Secret validation sends a signed `track/getFileUrl` request for a known track.
-It validates the signature, not the user's subscription or the existence of the
-test track.
+Qobuz can acknowledge the request with restricted track metadata and omit the
+audio URL. Only the signature check accepts that response. Downloads and
+streaming still require a usable HTTP or HTTPS URL.
 
 | Result | Classification | Action |
 | --- | --- | --- |
 | 200 with a JSON media URL (HTTP or HTTPS) | Valid secret | Continue. |
+| 200 with the matching test track ID, a nonnegative duration, a restrictions array and no URL | Valid secret | Continue without granting media access. |
 | 200 with HTML, malformed JSON or an invalid URL | Invalid response | Report the response problem without rotating credentials. |
 | 400 with `Invalid Request Signature` | Invalid secret | Refresh bundle credentials and retry once. |
 | 401 | Valid secret, missing/expired user token | Continue to token validation; do not refresh the secret. |
@@ -172,6 +190,7 @@ determines credential validity.
   responses.
 - `auth doctor` reports the same classifications without printing passwords,
   complete tokens, or app secrets. It is read-only and never submits a password
-  or rewrites `account.json`.
+  or rewrites `account.json`. API requests with app or user credentials do
+  not follow redirects. Media requests use a separate header set.
 - Account storage uses `obf:v1:` XOR/Base64 obfuscation for local sensitive
   fields. This is not cryptographic protection against local forensic access.

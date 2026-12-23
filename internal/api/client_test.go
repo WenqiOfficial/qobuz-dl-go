@@ -31,6 +31,11 @@ func TestValidateSecretDetailedStatusMatrix(t *testing.T) {
 		wantKind   ErrorKind
 	}{
 		{name: "success", statusCode: http.StatusOK, body: `{"url":"https://example.com/track"}`, want: SecretStatusValid},
+		{name: "restricted track without media URL", statusCode: http.StatusOK, body: `{"track_id":5966783,"duration":30,"sampling_rate":44.1,"bit_depth":16,"restrictions":[]}`, want: SecretStatusValid},
+		{name: "unrelated track", statusCode: http.StatusOK, body: `{"track_id":10,"duration":30,"restrictions":[]}`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
+		{name: "incomplete metadata", statusCode: http.StatusOK, body: `{"track_id":5966783}`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
+		{name: "error envelope", statusCode: http.StatusOK, body: `{"status":"error","track_id":5966783,"duration":30,"restrictions":[]}`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
+		{name: "malformed media URL", statusCode: http.StatusOK, body: `{"url":"bad","track_id":5966783,"duration":30,"restrictions":[]}`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
 		{name: "empty response", statusCode: http.StatusOK, body: `{}`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
 		{name: "proxy page", statusCode: http.StatusOK, body: `<html>upstream error</html>`, want: SecretStatusUnknown, wantKind: ErrorKindInvalidResponse},
 		{name: "bad signature", statusCode: http.StatusBadRequest, body: `{"status":"error","code":400,"message":"Invalid Request Signature"}`, want: SecretStatusInvalid, wantKind: ErrorKindInvalidSecret},
@@ -65,6 +70,18 @@ func TestValidateSecretDetailedStatusMatrix(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRestrictedProbeResponseIsNotDownloadable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"track_id":5966783,"duration":30,"restrictions":[]}`)
+	}))
+	defer server.Close()
+	info, err := newTestClient(server.URL).GetTrackURL("5966783", 5)
+	if info != nil || !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("unexpected download result for a track without a URL: %v", err)
 	}
 }
 

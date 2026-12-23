@@ -12,6 +12,12 @@ Press `/` to search and Tab to switch between albums, tracks and artists. Select
 
 The home screen reads the local account offline. Search and download check the session when needed. After sign-in, choose **Remember account** to remember the account or **This session only** to use it for this session. The pending action then resumes. Run `tui --nosave` to keep new credentials in memory only.
 
+### Email and password
+
+Choose **Account → Sign in → Email and password**. Enter your email, press Enter to move to the password field, then press Enter again to sign in with automatic app selection. To select an app, press Tab from the password field and Enter to expand **Advanced**. Enter the App ID and optional App Secret, then choose **Verify and sign in**. Passwords and secrets stay masked.
+
+Correcting an app credential keeps your email and password in place. If sign-in rejects the email or password, enter the password again. Editing the email disables automatic reuse of the original account's password.
+
 ### Token sign-in
 
 1. Choose **Account → Sign in → Token sign-in**, paste the user token and press Enter. The app tries existing app credentials first and discovers missing credentials automatically.
@@ -23,7 +29,8 @@ The home screen reads the local account offline. Search and download check the s
 **Saved** means the account exists locally. Choose **Check connection** for online token and app credential results, a masked App ID and the active route. This check never submits a password or writes the account file.
 
 - **Manage app credentials** validates the new app credentials and any current token before applying changes. You can also configure app credentials while signed out. Changes during a temporary session stay in memory.
-- **Sign in again** authenticates again with the current account's saved email and password, or opens a prefilled token form for a token-only account. **Switch account** starts a fresh sign-in.
+- **Sign in again** lets you review the app credentials and reuse the current account's saved password, or opens a prefilled token form for a token-only account. **Switch account** starts a fresh sign-in.
+- If a custom app check fails, choose **Back to edit** or press Esc to return to the form. **Save anyway** stores the pending app separately and keeps your current session intact. The next interactive email or token sign-in pre-fills those fields. With a complete pending pair, the app signs in first and checks the credentials with that session. Both steps must succeed before the session can replace the current one. With `--nosave`, **Keep this session** keeps the draft in memory only.
 - Pending downloads block account switching, app credential changes and sign-out. If the queue pauses for authentication, sign in and resume from the account or task center.
 
 ## 1. Basic Download

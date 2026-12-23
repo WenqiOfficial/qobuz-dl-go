@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -79,9 +80,15 @@ func newTestEnv(t *testing.T, handler http.HandlerFunc, account *config.Account,
 func TestBrowserLogin(t *testing.T) {
 	t.Setenv("QOBUZ_OAUTH_REDIRECT_URL", "")
 	t.Setenv("QOBUZ_OAUTH_PRIVATE_KEY", "test-key")
-	account := &config.Account{UserID: 2, UserToken: "old", Password: "old-password"}
+	account := &config.Account{
+		UserID: 2, UserToken: "old", Password: "old-password",
+		AppID: "test-app", AppSecret: "test-secret", TokenAppID: "test-app", TokenAppSecret: "test-secret",
+	}
 	env := newTestEnv(t, func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
+		if request.URL.Path != "/user/login" && request.Header.Get("X-User-Auth-Token") != "" {
+			t.Error("browser sign-in sent the previous session")
+		}
 		switch request.URL.Path {
 		case "/track/getFileUrl":
 			writer.WriteHeader(http.StatusUnauthorized)
@@ -431,6 +438,36 @@ func TestPendingAppLoginChecksBeforeAdoptingSession(t *testing.T) {
 	}
 }
 
+func TestPendingAppRejectsAnonymousServerAfterTokenRejection(t *testing.T) {
+	saved := config.Account{
+		AppID: "working", AppSecret: "secret", UserToken: "expired",
+		TokenAppID: "working", TokenAppSecret: "secret",
+		PendingAppID: "candidate", PendingAppSecret: "candidate-secret",
+	}
+	account := saved
+	var logins atomic.Int32
+	env := newTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/login" || r.Header.Get("X-User-Auth-Token") != saved.UserToken {
+			t.Error("expected only validation of the supplied token")
+		} else {
+			logins.Add(1)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"message":"Invalid user auth token"}`)
+	}, &account, Options{
+		AppID: saved.PendingAppID, AppSecret: saved.PendingAppSecret, Token: saved.UserToken,
+		Server: true, Save: true,
+	})
+
+	_, _, err := env.Manager.Prepare()
+	if !errors.Is(err, ErrLoginRequired) || logins.Load() != 1 {
+		t.Fatalf("expected a required login after token rejection, got %v, requests = %d", err, logins.Load())
+	}
+	if env.Manager.SavePrepared() == nil || env.Saves.Load() != 0 || !reflect.DeepEqual(account, saved) {
+		t.Fatal("unauthenticated server changed the saved session or draft")
+	}
+}
+
 func TestPrepareExpiredTokenUsesSavedPasswordWithoutRefreshingSecret(t *testing.T) {
 	var trackRequests, tokenValidations, passwordLogins atomic.Int32
 	env := newTestEnv(t, func(writer http.ResponseWriter, request *http.Request) {
@@ -765,20 +802,29 @@ func TestCheckCredentialsBeforeApplyingAppChange(t *testing.T) {
 		name, token string
 		reject      bool
 		discover    bool
+		sameApp     bool
 	}{
 		{name: "signed out"},
+		{name: "same bound app", token: "saved-token", sameApp: true},
 		{name: "current token", token: "saved-token"},
 		{name: "rejected token", token: "saved-token", reject: true},
 		{name: "rejected token with no pinned secret", token: "saved-token", reject: true, discover: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			account := config.Account{AppID: "old-app", AppSecret: "old-secret", UserToken: scenario.token}
+			if scenario.sameApp {
+				account.AppID, account.AppSecret = "new-app", "new-secret"
+				account.TokenAppID, account.TokenAppSecret = account.AppID, account.AppSecret
+			}
 			if scenario.token != "" {
 				account.Email, account.Password = "listener@example.test", "saved-password"
 			}
 			var logins atomic.Int32
 			env := newTestEnv(t, func(writer http.ResponseWriter, request *http.Request) {
 				if request.URL.Path == "/track/getFileUrl" {
+					if request.Header.Get("X-User-Auth-Token") != "" {
+						t.Error("app check used the saved session before token validation")
+					}
 					writer.WriteHeader(http.StatusUnauthorized)
 					return
 				}
@@ -916,13 +962,16 @@ func TestPrepareDiagnosticsDoesNotLoginOrSave(t *testing.T) {
 		writer.Header().Set("Content-Type", "application/json")
 		switch request.URL.Path {
 		case "/track/getFileUrl":
+			if request.Header.Get("X-User-Auth-Token") != "" {
+				t.Error("diagnostic app check used the saved session")
+			}
 			writer.WriteHeader(http.StatusUnauthorized)
 			_, _ = writer.Write([]byte(`{"message":"User authentication is required"}`))
 		case "/user/login":
 			logins.Add(1)
 			_, _ = writer.Write([]byte(`{"user_auth_token":"token","user":{"id":42}}`))
 		}
-	}, &config.Account{AppID: "app-id", AppSecret: "secret", UserToken: "saved-token", TokenAppID: "app-id"}, Options{
+	}, &config.Account{AppID: "app-id", AppSecret: "secret", UserToken: "saved-token", TokenAppID: "app-id", TokenAppSecret: "secret"}, Options{
 		DisableProxySite: true,
 		Quiet:            true,
 		Save:             true,

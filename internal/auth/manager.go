@@ -182,7 +182,7 @@ func (m *Manager) prepareApplication(ctx context.Context) error {
 	if err := m.initialize(ctx); err != nil {
 		return err
 	}
-	_, err := m.prepareAppCredentials(ctx)
+	_, err := m.prepareAppCredentials(ctx, false)
 	return err
 }
 
@@ -195,7 +195,8 @@ func (m *Manager) prepare(ctx context.Context, browser *oauthConfig) (*api.Clien
 			return nil, nil, err
 		}
 	} else {
-		if _, err := m.prepareAppCredentials(ctx); err != nil {
+		restoring := browser == nil && m.options.Email == "" && m.options.Password == "" && m.options.Token == ""
+		if _, err := m.prepareAppCredentials(ctx, restoring); err != nil {
 			return nil, nil, err
 		}
 		m.discardRotatedToken()
@@ -229,6 +230,7 @@ func (m *Manager) pendingAppSelected() bool {
 // this exact pair in a signed-in session before adopting either credential.
 func (m *Manager) loginWithPendingApp(ctx context.Context) error {
 	attempt := *m
+	attempt.options.Server = false // A draft requires sign-in even when serve allows anonymous access.
 	account := *m.account
 	attempt.account = &account
 	client, err := attempt.newClient(m.options.AppID, m.options.AppSecret)
@@ -238,6 +240,9 @@ func (m *Manager) loginWithPendingApp(ctx context.Context) error {
 	attempt.client = client
 	if err := attempt.ensureUserAuthentication(ctx); err != nil {
 		return err
+	}
+	if (attempt.state != StateAuthenticated && attempt.state != StateTokenValid) || client.UserToken == "" {
+		return ErrLoginRequired
 	}
 	if status, err := attempt.validateSecretWithRetry(ctx, client); status != api.SecretStatusValid {
 		return fmt.Errorf("check app credentials after sign-in: %w", err)
@@ -358,7 +363,7 @@ func (m *Manager) loadAccount() error {
 	return nil
 }
 
-func (m *Manager) prepareAppCredentials(ctx context.Context) (*api.Client, error) {
+func (m *Manager) prepareAppCredentials(ctx context.Context, restoring bool) (*api.Client, error) {
 	m.observedBundleSHA256 = ""
 	appID := strings.TrimSpace(m.options.AppID)
 	appSecret := strings.TrimSpace(m.options.AppSecret)
@@ -386,7 +391,7 @@ func (m *Manager) prepareAppCredentials(ctx context.Context) (*api.Client, error
 
 	// Repeat a successful signed-in check with the same bound pair on
 	// restore. Never lend a saved token to a new app or an explicit login.
-	bound := m.options.Email == "" && m.options.Token == "" && m.account.UserToken != "" &&
+	bound := restoring && m.account.UserToken != "" &&
 		appID == m.account.TokenAppID && appSecret != "" && appSecret == m.account.TokenAppSecret
 	if bound {
 		client.SetUserToken(m.account.UserToken)

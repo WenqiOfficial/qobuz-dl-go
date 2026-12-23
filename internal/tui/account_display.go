@@ -50,8 +50,8 @@ func (ui *app) accountPanel(left, top, width, room, actions int) int {
 	if appID == "" {
 		appID = ui.options.AppID
 	}
-	if appID == "" && !ui.hasAccount() {
-		appID = ui.user.PendingAppID
+	if appID == "" && ui.options.AppSecret == "" && !ui.hasAccount() {
+		appID, _ = ui.pendingApp()
 	}
 	if appID == "" {
 		appID = ui.user.AppID

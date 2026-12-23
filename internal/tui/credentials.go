@@ -40,11 +40,32 @@ type credentialForm struct {
 	focus         credentialControl
 }
 
+type appDraft struct {
+	id, secret string
+}
+
+func (ui *app) pendingApp() (string, string) {
+	if draft := ui.temporaryApp; draft != nil {
+		return draft.id, draft.secret
+	}
+	return ui.user.PendingAppID, ui.user.PendingAppSecret
+}
+
 func (ui *app) withPendingApp(options auth.Options) auth.Options {
-	if options.AppID == "" && options.AppSecret == "" && ui.user.PendingAppID != "" {
-		options.AppID, options.AppSecret = ui.user.PendingAppID, ui.user.PendingAppSecret
+	if id, secret := ui.pendingApp(); id != "" && options.AppID == "" && options.AppSecret == "" {
+		options.AppID, options.AppSecret = id, secret
 	}
 	return options
+}
+
+func (ui *app) consumePendingApp(account *config.Account) {
+	if ui.temporaryApp != nil {
+		// The temporary draft superseded the saved one only for this attempt.
+		account.PendingAppID, account.PendingAppSecret = ui.user.PendingAppID, ui.user.PendingAppSecret
+		ui.temporaryApp = nil
+		return
+	}
+	account.PendingAppID, account.PendingAppSecret = "", ""
 }
 
 func (ui *app) credentials(options auth.Options, mode loginMode, next func()) *dialog {
@@ -259,9 +280,11 @@ func (ui *app) confirmPendingApp(origin *dialog, options auth.Options, err error
 					origin.note = ui.tr("保存失败，请检查账户文件权限")
 					return
 				}
+				ui.user.PendingAppID, ui.user.PendingAppSecret = id, options.AppSecret
+				ui.temporaryApp = nil
+			} else {
+				ui.temporaryApp = &appDraft{id: id, secret: options.AppSecret}
 			}
-			ui.user.PendingAppID, ui.user.PendingAppSecret = id, options.AppSecret
-			ui.options.AppID, ui.options.AppSecret = "", ""
 			if !ui.hasAccount() {
 				ui.check = accountCheck{}
 			}

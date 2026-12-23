@@ -105,14 +105,14 @@ func TestKeepPendingAppSeparateFromActiveSession(t *testing.T) {
 	origin := ui.credentials(opts, manageApp, nil)
 	ui.confirmPendingApp(origin, opts, api.ErrInvalidResponse)
 	ui.activate(0)
-	if ui.popup != origin || ui.user.PendingAppID != "" {
+	if id, _ := ui.pendingApp(); ui.popup != origin || id != "" {
 		t.Fatal("default action should return to the same form without changes")
 	}
 	ui.confirmPendingApp(origin, opts, api.ErrInvalidSecret)
 	ui.activate(1)
 	if ui.user.AppID != "working" || ui.user.TokenAppID != "working" || ui.user.UserToken != "saved" ||
-		ui.client == nil || ui.user.PendingAppID != "candidate" || ui.user.PendingAppSecret != "unverified" {
-		t.Fatal("unverified app replaced the active session or was not kept")
+		ui.client == nil || ui.user.PendingAppID != "" || ui.user.PendingAppSecret != "" {
+		t.Fatal("unverified app changed the active session or the account to save")
 	}
 	for _, mode := range []loginMode{manualLogin, tokenLogin, manageApp} {
 		form := ui.credentials(auth.Options{}, mode, nil).form
@@ -122,5 +122,81 @@ func TestKeepPendingAppSeparateFromActiveSession(t *testing.T) {
 	}
 	if form := ui.credentials(auth.Options{AppID: "explicit"}, manualLogin, nil).form; form.appID.value() != "explicit" || form.secret.value() != "" {
 		t.Fatal("a draft must not override explicit options")
+	}
+}
+
+func TestTemporaryDraftPreservesSavedDraft(t *testing.T) {
+	ui := &app{user: config.Account{UserToken: "saved", PendingAppID: "on-disk", PendingAppSecret: "saved-draft"}}
+	load := func(options auth.Options) *auth.Manager {
+		t.Helper()
+		manager := ui.manager(options)
+		if err := manager.LoadAccount(); err != nil {
+			t.Fatal(err)
+		}
+		return manager
+	}
+	// Accepting a temporary session consumes the draft only in its own copy.
+	prepared := load(ui.withPendingApp(auth.Options{Token: "temporary"}))
+	ui.consumePendingApp(prepared.Account())
+	ui.useSession(prepared, false)
+	opts := auth.Options{AppID: "candidate", AppSecret: "unverified", Save: true}
+	ui.confirmPendingApp(ui.credentials(opts, manageApp, nil), opts, api.ErrInvalidSecret)
+	ui.activate(1)
+	for _, options := range []auth.Options{{}, {AppID: "registered", AppSecret: "oauth-secret"}} {
+		if got := load(options).Account(); got.PendingAppID != "on-disk" || got.PendingAppSecret != "saved-draft" {
+			t.Fatal("restore or browser sign-in would overwrite the saved draft")
+		}
+	}
+	got := load(ui.withPendingApp(auth.Options{Token: "new"})).Account()
+	if got.PendingAppID != "candidate" || got.PendingAppSecret != "unverified" {
+		t.Fatal("explicit login lost the draft needed for signed-in verification")
+	}
+	ui.consumePendingApp(got)
+	if got.PendingAppID != "on-disk" || got.PendingAppSecret != "saved-draft" {
+		t.Fatal("accepting the temporary draft should preserve the unrelated saved draft")
+	}
+}
+
+func TestKeepPendingAppPreservesStartupFlags(t *testing.T) {
+	ui := &app{options: auth.Options{AppID: "startup", AppSecret: "startup-secret"}}
+	opts := auth.Options{AppID: "candidate", AppSecret: "unverified"}
+	ui.confirmPendingApp(ui.credentials(opts, manageApp, nil), opts, api.ErrInvalidSecret)
+	ui.activate(1)
+	form := ui.credentials(ui.options, manualLogin, nil).form
+	if form.appID.value() != "startup" || form.secret.value() != "startup-secret" {
+		t.Fatal("keeping a draft discarded the startup app credentials")
+	}
+}
+
+func TestStartupPasswordEscapePreservesAction(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	ui := &app{screen: screen, options: auth.Options{Email: "listener@example.com"}}
+	ui.push(home)
+	resumed := false
+	ui.withLogin(func() { resumed = true })
+	escape := tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone)
+	ui.key(escape)
+	if ui.popup == nil || ui.popup.title != ui.tr("登录 Qobuz") || resumed {
+		t.Fatal("Esc from the password prompt should offer another sign-in method")
+	}
+	ui.activate(0)
+	if ui.popup.form.mode != tokenLogin || ui.popup.form.next == nil {
+		t.Fatal("switching login method lost the pending action")
+	}
+	ui.popup.form.next()
+	if !resumed {
+		t.Fatal("the original action did not resume")
+	}
+	ui.back()
+	ui.back()
+	ui.push(account)
+	ui.activate(0)
+	ui.key(escape)
+	if ui.popup != nil || ui.current().page != account {
+		t.Fatal("Esc from account sign-in should return directly to the account page")
 	}
 }

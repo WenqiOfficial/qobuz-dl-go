@@ -103,7 +103,10 @@ An explicit email or token login with the exact complete pending pair checks
 the app signature after obtaining a session. A failed check discards the new
 session. Restoring a verified session can send its saved token on the app check
 only when both the App ID and secret match the recorded issuing pair.
-Background restores never select a draft.
+Background restores never select a draft. An anonymous server session cannot
+promote a draft. The initial signature check for browser sign-in, connection
+checks and diagnostics always omits the saved token. The separate token check
+in account diagnostics still validates the requested session.
 
 ## Secret validation
 
@@ -187,6 +190,7 @@ determines credential validity.
   responses.
 - `auth doctor` reports the same classifications without printing passwords,
   complete tokens, or app secrets. It is read-only and never submits a password
-  or rewrites `account.json`.
+  or rewrites `account.json`. API requests with app or user credentials do
+  not follow redirects. Media requests use a separate header set.
 - Account storage uses `obf:v1:` XOR/Base64 obfuscation for local sensitive
   fields. This is not cryptographic protection against local forensic access.

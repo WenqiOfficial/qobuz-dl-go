@@ -112,6 +112,12 @@ func (ui *app) sessionLabel() string {
 
 func (ui *app) manager(options auth.Options) *auth.Manager {
 	snapshot := ui.user
+	// Only the explicit sign-in that selected this draft needs to verify it
+	// after login. Never carry it into browser or background session saves.
+	if draft := ui.temporaryApp; draft != nil && (options.Email != "" || options.Token != "") &&
+		options.AppID == draft.id && options.AppSecret == draft.secret {
+		snapshot.PendingAppID, snapshot.PendingAppSecret = draft.id, draft.secret
+	}
 	options.Save = false
 	options.DisableProxySite = options.DisableProxySite || ui.prefs.NoCDN
 	return auth.NewManagerWithDependencies(options, auth.Dependencies{
@@ -134,6 +140,10 @@ func (ui *app) wait(title string, work func() func()) {
 }
 
 func (ui *app) withLogin(next func()) {
+	ui.startLogin(next, func() { ui.signIn(ui.tr("登录后继续"), next) })
+}
+
+func (ui *app) startLogin(next, onBack func()) {
 	if ui.client != nil && ui.check.token != expiredToken {
 		next()
 		return
@@ -141,6 +151,7 @@ func (ui *app) withLogin(next func()) {
 	options := ui.options
 	if ui.needsPassword(options) {
 		ui.popup = ui.credentials(options, manualLogin, next)
+		ui.popup.onBack = onBack
 		return
 	}
 	if options.Email == "" && options.Token == "" && ui.user.UserToken == "" &&
@@ -189,7 +200,13 @@ func (ui *app) useSession(manager *auth.Manager, save bool) {
 	if save && manager.SavePrepared() != nil {
 		save = false
 	}
-	ui.client, ui.user, ui.persist = manager.Client(), *manager.Account(), save
+	user := *manager.Account()
+	if !save {
+		// A temporary login may consume the draft in its own copy. Later
+		// saves must still preserve the last draft actually stored on disk.
+		user.PendingAppID, user.PendingAppSecret = ui.user.PendingAppID, ui.user.PendingAppSecret
+	}
+	ui.client, ui.user, ui.persist = manager.Client(), user, save
 	ui.check = checkResult(manager, nil)
 	if manager.State() == auth.StateUnauthenticated {
 		ui.client = nil
@@ -253,7 +270,7 @@ func (ui *app) authenticate(options auth.Options, mode loginMode, next func()) {
 			}
 			use := func(save bool) {
 				if mode == manageApp || mode == tokenLogin || mode == manualLogin {
-					manager.Account().PendingAppID, manager.Account().PendingAppSecret = "", ""
+					ui.consumePendingApp(manager.Account())
 				}
 				ui.useSession(manager, save)
 				next()
@@ -317,7 +334,7 @@ func (ui *app) accountRows() []row {
 	} else if !ui.hasAccount() || startup {
 		items = append(items, row{ui.tr("登录"), "", guard(func() {
 			if startup {
-				ui.withLogin(ready)
+				ui.startLogin(ready, nil)
 				return
 			}
 			ui.signIn("", ready)
@@ -328,7 +345,7 @@ func (ui *app) accountRows() []row {
 		manageLabel = ui.tr("高级登录选项")
 	}
 	manageDetail := ""
-	if ui.user.PendingAppID != "" {
+	if id, _ := ui.pendingApp(); id != "" {
 		manageDetail = ui.tr("待验证")
 	}
 	items = append(items, row{ui.tr("检查连接"), "", ui.diagnose},

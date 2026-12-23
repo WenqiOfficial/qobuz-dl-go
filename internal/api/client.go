@@ -55,7 +55,15 @@ func NewClient(appID, appSecret string) *Client {
 	c.HTTP.SetBaseURL(c.currentBase).
 		SetUserAgent(UserAgent).
 		SetCommonHeader("X-App-Id", appID).
-		SetCommonHeader("Content-Type", "application/json;charset=UTF-8")
+		SetCommonHeader("Content-Type", "application/json;charset=UTF-8").
+		SetRedirectPolicy(func(_ *http.Request, via []*http.Request) error {
+			// The media downloader shares this client without the API headers.
+			headers := via[0].Header
+			if headers.Values("X-App-Id") != nil || headers.Values("X-User-Auth-Token") != nil {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}, req.DefaultRedirectPolicy())
 
 	return c
 }

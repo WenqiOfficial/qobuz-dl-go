@@ -15,15 +15,16 @@ import (
 )
 
 var (
-	ErrInvalidSecret   = errors.New("invalid app secret")
-	ErrAppIDRejected   = errors.New("app id rejected")
-	ErrTokenInvalid    = errors.New("user token is invalid or expired")
-	ErrBadCredentials  = errors.New("invalid email or password")
-	ErrForbidden       = errors.New("qobuz forbidden the request")
-	ErrNotFound        = errors.New("qobuz resource not found")
-	ErrRateLimited     = errors.New("qobuz rate limited the request")
-	ErrTransient       = errors.New("temporary qobuz api failure")
-	ErrInvalidResponse = errors.New("invalid qobuz api response")
+	ErrInvalidSecret    = errors.New("invalid app secret")
+	ErrAppIDRejected    = errors.New("app id rejected")
+	ErrTokenInvalid     = errors.New("user token is invalid or expired")
+	ErrBadCredentials   = errors.New("invalid email or password")
+	ErrForbidden        = errors.New("qobuz forbidden the request")
+	ErrNotFound         = errors.New("qobuz resource not found")
+	ErrRateLimited      = errors.New("qobuz rate limited the request")
+	ErrTransient        = errors.New("temporary qobuz api failure")
+	ErrInvalidResponse  = errors.New("invalid qobuz api response")
+	ErrTrackUnavailable = errors.New("track unavailable under the current playback rights")
 )
 
 type ErrorKind string
@@ -102,9 +103,48 @@ func checkResponse(resp *req.Response, err error, endpoint string) error {
 	}
 	var requestErr *url.Error
 	if errors.As(err, &requestErr) {
-		return &url.Error{Op: requestErr.Op, URL: endpoint, Err: requestErr.Err}
+		// Even the inner error can quote a malformed Location header.
+		return &url.Error{Op: requestErr.Op, URL: endpoint, Err: safeTransportError(resp, requestErr.Err)}
+	}
+	return safeTransportError(resp, err)
+}
+
+func safeTransportError(resp *req.Response, err error) error {
+	if err != nil && echoesCredentials(resp, err.Error()) {
+		return ErrTransient
 	}
 	return err
+}
+
+func echoesCredentials(resp *req.Response, message string) bool {
+	if resp == nil || resp.Request == nil {
+		return false
+	}
+	r := resp.Request
+	// req merges common headers into Headers and common query parameters into URL.
+	query := r.QueryParams
+	if r.URL != nil {
+		query = r.URL.Query()
+	}
+	decoded, _ := url.QueryUnescape(message)
+	for _, fields := range []map[string][]string{r.Headers, query, r.FormData} {
+		for key, values := range fields {
+			switch strings.ToLower(key) {
+			case "x-user-auth-token", "x-app-id", "email", "password", "user_auth_token", "token",
+				"app_id", "app_secret", "request_sig", "code", "code_verifier", "private_key", "access_token":
+			default:
+				continue
+			}
+			for _, value := range values {
+				value = strings.TrimSpace(value)
+				if value != "" && (strings.Contains(message, value) || strings.Contains(decoded, value) ||
+					strings.Contains(message, url.QueryEscape(value)) || strings.Contains(message, url.PathEscape(value))) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func responseError(resp *req.Response, endpoint string) error {
@@ -115,20 +155,8 @@ func responseError(resp *req.Response, endpoint string) error {
 		Endpoint: endpoint,
 		Kind:     classifyStatus(resp.StatusCode, message, endpoint),
 	}
-	if endpoint == "user/login" && resp.Request != nil {
-		decoded, _ := url.QueryUnescape(message)
-		for _, value := range []string{
-			resp.Request.QueryParams.Get("email"),
-			resp.Request.QueryParams.Get("password"),
-			resp.Request.QueryParams.Get("user_auth_token"),
-			resp.Request.Headers.Get("X-User-Auth-Token"),
-		} {
-			if value != "" && (strings.Contains(message, value) ||
-				strings.Contains(decoded, value) || strings.Contains(message, url.QueryEscape(value))) {
-				statusErr.Message = http.StatusText(resp.StatusCode)
-				break
-			}
-		}
+	if echoesCredentials(resp, message) {
+		statusErr.Message = http.StatusText(resp.StatusCode)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		statusErr.RetryAfter = RetryAfter(resp.Header)

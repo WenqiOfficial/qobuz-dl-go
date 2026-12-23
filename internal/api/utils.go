@@ -24,6 +24,19 @@ const (
 	TypeLabel    ResourceType = "label"
 )
 
+// DownloadTarget accepts album and track URLs or a positive track ID.
+func DownloadTarget(input string) (ResourceType, string, error) {
+	input = strings.TrimSpace(input)
+	if number, err := strconv.ParseUint(input, 10, 64); err == nil && number > 0 {
+		return TypeTrack, input, nil
+	}
+	kind, id, err := ParseURL(input)
+	if err != nil || (kind != TypeTrack && kind != TypeAlbum) {
+		return "", "", fmt.Errorf("expected a Qobuz track or album URL or a positive track ID")
+	}
+	return kind, id, nil
+}
+
 // ParseURL extracts the resource type and ID from a Qobuz URL.
 // Supports URLs from www.qobuz.com, open.qobuz.com, and play.qobuz.com.
 // Returns an error if the URL format is not recognized.

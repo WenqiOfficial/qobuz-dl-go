@@ -440,6 +440,31 @@ func TestCatalogRejectsMissingResultsAndAcceptsEmptyLists(t *testing.T) {
 	}
 }
 
+func TestAlbumPagesMustAdvance(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Query().Get("album_id") == "empty":
+			fmt.Fprint(w, `{"tracks":{"total":1,"items":[]}}`)
+		case r.URL.Query().Get("offset") == "1" && r.URL.Query().Get("album_id") == "valid":
+			fmt.Fprint(w, `{"tracks":{"total":2,"offset":1,"items":[{"id":22}]}}`)
+		default:
+			fmt.Fprint(w, `{"tracks":{"total":2,"items":[{"id":11}]}}`)
+		}
+	}))
+	defer server.Close()
+	c := newTestClient(server.URL)
+	album, err := c.GetAlbum("valid")
+	if err != nil || len(album.Tracks.Items) != 2 || album.Tracks.Items[1].ID != 22 {
+		t.Fatalf("incomplete album, err=%v", err)
+	}
+	for _, id := range []string{"empty", "repeated"} {
+		if _, err := c.GetAlbum(id); !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("%s page: %v", id, err)
+		}
+	}
+}
+
 func TestSetUserTokenEmptyRemovesHeader(t *testing.T) {
 	client := NewClient("app-id", "secret")
 	client.SetUserToken("token")

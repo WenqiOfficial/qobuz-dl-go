@@ -16,6 +16,7 @@ type TrackURLResponse struct {
 	SamplingRate float64 `json:"sampling_rate"`
 	BitDepth     int     `json:"bit_depth"`
 	Duration     int     `json:"duration"`
+	Sample       bool    `json:"sample"`
 }
 
 // TrackMetadata contains all metadata for a single track.
@@ -52,6 +53,8 @@ type TrackMetadata struct {
 	MaximumSamplingRate float64 `json:"maximum_sampling_rate"`
 	MaximumChannelCount int     `json:"maximum_channel_count"`
 	HiresStreamable     bool    `json:"hires_streamable"`
+	Streamable          *bool   `json:"streamable"`
+	Sampleable          bool    `json:"sampleable"`
 
 	// ReplayGain info
 	AudioInfo *struct {
@@ -111,7 +114,9 @@ type AlbumMetadata struct {
 
 	// Tracks
 	Tracks struct {
-		Items []TrackMetadata `json:"items"`
+		Items  []TrackMetadata `json:"items"`
+		Total  int             `json:"total"`
+		Offset int             `json:"offset"`
 	} `json:"tracks"`
 	TracksCount int `json:"tracks_count"`
 	MediaCount  int `json:"media_count"` // Number of discs

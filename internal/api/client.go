@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -266,24 +265,7 @@ func (c *Client) ValidateSecretDetailed() (SecretStatus, error) {
 
 	// A signed request can return the test track and its playback
 	// restrictions without granting access to an audio URL.
-	const probeID = 5966783
-	type probeResponse struct {
-		Status       string            `json:"status"`
-		Code         int               `json:"code"`
-		URL          string            `json:"url"`
-		TrackID      int               `json:"track_id"`
-		Duration     *float64          `json:"duration"`
-		Restrictions []json.RawMessage `json:"restrictions"`
-	}
-	_, err := getResult(c.trackURLRequest(strconv.Itoa(probeID), 5), "track/getFileUrl", func(result *probeResponse) bool {
-		if strings.EqualFold(result.Status, "error") || result.Code >= 400 || (result.TrackID != 0 && result.TrackID != probeID) {
-			return false
-		}
-		if result.URL != "" {
-			return validMediaURL(result.URL)
-		}
-		return result.TrackID == probeID && result.Duration != nil && *result.Duration >= 0 && result.Restrictions != nil
-	})
+	_, err := c.trackFile("5966783", 5)
 	if err == nil {
 		return SecretStatusValid, nil
 	}
@@ -344,8 +326,53 @@ func getResult[T any](request *req.Request, endpoint string, valid func(*T) bool
 // Quality IDs: 5=MP3, 6=FLAC 16-bit, 7=FLAC 24-bit ≤96kHz, 27=FLAC 24-bit >96kHz.
 // This endpoint requires a signed request using the app secret.
 func (c *Client) GetTrackURL(trackID string, formatID int) (*TrackURLResponse, error) {
-	return getResult(c.trackURLRequest(trackID, formatID), "track/getFileUrl", func(result *TrackURLResponse) bool {
-		return validMediaURL(result.URL)
+	result, err := c.trackFile(trackID, formatID)
+	if err != nil {
+		return nil, err
+	}
+	if result.URL == "" {
+		for _, restriction := range result.Restrictions {
+			if strings.HasPrefix(restriction.Code, "TrackRestricted") || strings.HasPrefix(restriction.Code, "SampleRestricted") {
+				return nil, ErrTrackUnavailable
+			}
+		}
+		return nil, invalidResponseError(http.StatusOK, "track/getFileUrl", "missing media URL")
+	}
+	info := &TrackURLResponse{URL: result.URL, MimeType: result.MimeType, BitDepth: result.BitDepth, SamplingRate: result.SamplingRate, Sample: result.Sample}
+	if result.Duration != nil {
+		info.Duration = int(*result.Duration)
+	}
+	return info, nil
+}
+
+// Playback rights and format availability are independent. A format restriction
+// can accompany a usable full-length FLAC, and an unavailable track can still
+// provide a valid signed response for app verification.
+type trackFileResult struct {
+	Status       string   `json:"status"`
+	Code         int      `json:"code"`
+	TrackID      int      `json:"track_id"`
+	URL          string   `json:"url"`
+	Sample       bool     `json:"sample"`
+	MimeType     string   `json:"mime_type"`
+	SamplingRate float64  `json:"sampling_rate"`
+	BitDepth     int      `json:"bit_depth"`
+	Duration     *float64 `json:"duration"`
+	Restrictions []struct {
+		Code string `json:"code"`
+	} `json:"restrictions"`
+}
+
+func (c *Client) trackFile(trackID string, formatID int) (*trackFileResult, error) {
+	return getResult(c.trackURLRequest(trackID, formatID), "track/getFileUrl", func(result *trackFileResult) bool {
+		if strings.EqualFold(result.Status, "error") || result.Code >= 400 ||
+			(result.TrackID != 0 && strconv.Itoa(result.TrackID) != trackID) {
+			return false
+		}
+		if result.URL != "" {
+			return validMediaURL(result.URL)
+		}
+		return result.TrackID > 0 && result.Duration != nil && *result.Duration >= 0 && result.Restrictions != nil
 	})
 }
 
@@ -433,9 +460,37 @@ func (c *Client) GetTrack(trackID string) (*TrackMetadata, error) {
 
 // GetAlbum retrieves metadata for an album by its ID, including all tracks.
 func (c *Client) GetAlbum(albumID string) (*AlbumMetadata, error) {
-	return getResult(c.request().SetQueryParam("album_id", albumID), "album/get", func(result *AlbumMetadata) bool {
-		return result.Tracks.Items != nil
-	})
+	page := func(offset int) (*AlbumMetadata, error) {
+		r := c.request().SetQueryParam("album_id", albumID)
+		if offset > 0 {
+			r.SetQueryParam("offset", strconv.Itoa(offset))
+		}
+		return getResult(r, "album/get", func(result *AlbumMetadata) bool {
+			tracks := result.Tracks
+			if tracks.Items == nil || tracks.Offset != offset || tracks.Total < 0 {
+				return false
+			}
+			if len(tracks.Items) == 0 {
+				return offset == 0 && tracks.Total == 0
+			}
+			return tracks.Total == 0 || offset+len(tracks.Items) <= tracks.Total
+		})
+	}
+	album, err := page(0)
+	if err != nil {
+		return nil, err
+	}
+	for len(album.Tracks.Items) < album.Tracks.Total {
+		next, err := page(len(album.Tracks.Items))
+		if err != nil {
+			return nil, err
+		}
+		if next.ID != album.ID || next.Tracks.Total != album.Tracks.Total {
+			return nil, invalidResponseError(http.StatusOK, "album/get", "album changed during pagination")
+		}
+		album.Tracks.Items = append(album.Tracks.Items, next.Tracks.Items...)
+	}
+	return album, nil
 }
 
 // SearchAlbums searches for albums matching the given query.

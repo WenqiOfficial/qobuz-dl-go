@@ -34,6 +34,11 @@ func newAuthCommand() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateLoginFlags(cmd, args); err != nil {
+				return writeAuthDiagnostics(cmd.OutOrStdout(), jsonOutput, []authDiagnostic{
+					{Step: "authentication", Status: "error", Detail: err.Error()},
+				}, err)
+			}
 			return runAuthDoctor(cmd.OutOrStdout(), jsonOutput)
 		},
 	}

@@ -8,13 +8,17 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/minio/selfupdate"
 
@@ -31,7 +35,9 @@ const (
 )
 
 // httpClient is the package-level HTTP client (can be configured with proxy)
-var httpClient = &http.Client{}
+var httpClient = &http.Client{Timeout: 5 * time.Minute}
+
+var releaseTag = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // ReleaseInfo contains information about a GitHub release
 type ReleaseInfo struct {
@@ -46,6 +52,7 @@ type Asset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Size               int64  `json:"size"`
+	Digest             string `json:"digest"`
 }
 
 // UpdateResult contains the result of an update check
@@ -60,11 +67,13 @@ type UpdateResult struct {
 // Supports http, https, and socks5 schemes.
 func SetProxy(proxyURL string) error {
 	if proxyURL == "" {
+		httpClient.Transport = nil
 		return nil
 	}
 	parsed, err := url.Parse(proxyURL)
-	if err != nil {
-		return fmt.Errorf("invalid proxy URL: %w", err)
+	if err != nil || parsed.Hostname() == "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https" && parsed.Scheme != "socks5") {
+		return fmt.Errorf("invalid proxy URL (use http, https, or socks5)")
 	}
 	httpClient.Transport = &http.Transport{
 		Proxy: http.ProxyURL(parsed),
@@ -112,7 +121,14 @@ func CheckForUpdate(useCDN bool) (*UpdateResult, error) {
 func fetchReleaseInfo(apiURL string) (ReleaseInfo, error) {
 	var release ReleaseInfo
 
-	resp, err := httpClient.Get(apiURL)
+	// An unavailable update service must not indefinitely block CLI exit.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return release, err
+	}
+	resp, err := httpClient.Do(request)
 	if err != nil {
 		return release, err
 	}
@@ -125,37 +141,47 @@ func fetchReleaseInfo(apiURL string) (ReleaseInfo, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
 		return release, fmt.Errorf("failed to parse release info: %w", err)
 	}
+	if !releaseTag.MatchString(release.TagName) {
+		return release, fmt.Errorf("missing or invalid release tag")
+	}
 
 	return release, nil
 }
 
+func releaseDirectory(tagName string) string {
+	return fmt.Sprintf("qobuz-dl-go-%s-%s-%s", tagName, runtime.GOOS, runtime.GOARCH)
+}
+
+func archiveName(tagName string) string {
+	if runtime.GOOS == "windows" {
+		return releaseDirectory(tagName) + ".zip"
+	}
+	return releaseDirectory(tagName) + ".tar.gz"
+}
+
 // GetPlatformAsset returns the appropriate asset for the current platform
 func (r *ReleaseInfo) GetPlatformAsset() (*Asset, error) {
-	goos := runtime.GOOS
-	goarch := runtime.GOARCH
-
-	// Determine expected file extension
-	var ext string
-	if goos == "windows" {
-		ext = ".zip"
-	} else {
-		ext = ".tar.gz"
-	}
-
-	// Build expected asset name pattern
-	pattern := fmt.Sprintf("qobuz-dl-go-%s-%s-%s%s", r.TagName, goos, goarch, ext)
-
+	pattern := archiveName(r.TagName)
 	for _, asset := range r.Assets {
 		if asset.Name == pattern {
 			return &asset, nil
 		}
 	}
 
-	return nil, fmt.Errorf("no release found for %s/%s", goos, goarch)
+	return nil, fmt.Errorf("no release found for %s/%s", runtime.GOOS, runtime.GOARCH)
 }
 
 // DownloadAndApply downloads the release and applies it atomically using selfupdate
 func DownloadAndApply(asset *Asset, tagName string, progressFn func(current, total int64)) error {
+	if asset == nil || asset.Size <= 0 || asset.Size > 128<<20 || !releaseTag.MatchString(tagName) || asset.Name != archiveName(tagName) {
+		return fmt.Errorf("invalid release asset")
+	}
+	// Release metadata may be cached by a reverse proxy. Only install
+	// archives from the matching release of this repository.
+	expectedURL := "https://github.com/" + GitHubRepo + "/releases/download/" + tagName + "/" + asset.Name
+	if asset.BrowserDownloadURL != expectedURL {
+		return fmt.Errorf("unexpected release download URL")
+	}
 	// Download the archive (uses httpClient which respects proxy settings)
 	resp, err := httpClient.Get(asset.BrowserDownloadURL)
 	if err != nil {
@@ -169,11 +195,12 @@ func DownloadAndApply(asset *Asset, tagName string, progressFn func(current, tot
 
 	// Read entire archive into memory (releases are small, ~6MB)
 	var buf bytes.Buffer
+	body := io.LimitReader(resp.Body, asset.Size+1)
 	if progressFn != nil {
 		var written int64
 		tmpBuf := make([]byte, 32*1024)
 		for {
-			n, readErr := resp.Body.Read(tmpBuf)
+			n, readErr := body.Read(tmpBuf)
 			if n > 0 {
 				buf.Write(tmpBuf[:n])
 				written += int64(n)
@@ -187,9 +214,16 @@ func DownloadAndApply(asset *Asset, tagName string, progressFn func(current, tot
 			}
 		}
 	} else {
-		if _, err := io.Copy(&buf, resp.Body); err != nil {
+		if _, err := io.Copy(&buf, body); err != nil {
 			return fmt.Errorf("failed to read archive: %w", err)
 		}
+	}
+
+	if int64(buf.Len()) != asset.Size {
+		return fmt.Errorf("archive size mismatch: got %d bytes, expected %d", buf.Len(), asset.Size)
+	}
+	if asset.Digest != "" && asset.Digest != fmt.Sprintf("sha256:%x", sha256.Sum256(buf.Bytes())) {
+		return fmt.Errorf("archive digest mismatch")
 	}
 
 	// Extract binary from archive
@@ -224,15 +258,15 @@ func extractFromZip(data []byte, tagName string) (io.Reader, error) {
 
 	// Look for the executable in the expected path
 	// Archive structure: qobuz-dl-go-v{version}-{os}-{arch}/qobuz-dl-go.exe
-	expectedName := "qobuz-dl-go.exe"
+	expectedName := releaseDirectory(tagName) + "/qobuz-dl-go.exe"
 
 	for _, f := range r.File {
-		if f.FileInfo().IsDir() {
+		if !f.Mode().IsRegular() || f.UncompressedSize64 == 0 {
 			continue
 		}
 
 		// Check if this is the binary we're looking for
-		if strings.HasSuffix(f.Name, expectedName) {
+		if f.Name == expectedName {
 			rc, err := f.Open()
 			if err != nil {
 				return nil, err
@@ -262,7 +296,7 @@ func extractFromTarGz(data []byte, tagName string) (io.Reader, error) {
 
 	// Look for the executable in the expected path
 	// Archive structure: qobuz-dl-go-v{version}-{os}-{arch}/qobuz-dl-go
-	expectedName := "qobuz-dl-go"
+	expectedName := releaseDirectory(tagName) + "/qobuz-dl-go"
 
 	for {
 		header, err := tr.Next()
@@ -273,14 +307,18 @@ func extractFromTarGz(data []byte, tagName string) (io.Reader, error) {
 			return nil, err
 		}
 
-		if header.Typeflag == tar.TypeDir {
+		if header.Typeflag != tar.TypeReg || header.Size == 0 {
 			continue
 		}
 
 		// Check if this is the binary we're looking for
-		if strings.HasSuffix(header.Name, "/"+expectedName) {
+		if header.Name == expectedName {
 			var buf bytes.Buffer
 			if _, err := io.Copy(&buf, tr); err != nil {
+				return nil, err
+			}
+			// Reading to EOF verifies the gzip trailer and checksum.
+			if _, err := io.Copy(io.Discard, gzr); err != nil {
 				return nil, err
 			}
 			return bytes.NewReader(buf.Bytes()), nil

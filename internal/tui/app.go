@@ -67,6 +67,7 @@ type editor struct {
 }
 
 type app struct {
+	language
 	canvas                   tcell.CellBuffer
 	screen                   tcell.Screen
 	syncPending              bool
@@ -127,7 +128,10 @@ func (ui *app) load() {
 	prefs, err := config.LoadConfig()
 	if err != nil {
 		prefs = &config.Config{}
-		ui.notify("配置读取失败，已使用默认设置")
+	}
+	ui.language = resolveLanguage(prefs.Language, systemLocale)
+	if err != nil {
+		ui.notify(ui.tr("配置读取失败，已使用默认设置"))
 	}
 	if prefs.Output == "" {
 		prefs.Output = "."
@@ -150,7 +154,7 @@ func (ui *app) load() {
 	saved, err := config.LoadAccount()
 	if err != nil {
 		ui.readError = true
-		ui.notify("账户文件读取失败，仅可临时登录")
+		ui.notify(ui.tr("账户文件读取失败，仅可临时登录"))
 	} else {
 		ui.user = *saved
 	}
@@ -273,7 +277,7 @@ func (ui *app) showTasks() {
 
 func (ui *app) quit() {
 	if ui.installing {
-		ui.notify("更新安装中")
+		ui.notify(ui.tr("更新安装中"))
 		return
 	}
 	if ui.popup != nil && ui.popup.cancel != nil {
@@ -284,8 +288,8 @@ func (ui *app) quit() {
 		ui.done = true
 		return
 	}
-	ui.choose("还有下载任务", pending.name(), row{"继续下载", "", nil},
-		row{"取消任务并退出", "", func() { ui.done = true }})
+	ui.choose(ui.tr("还有下载任务"), pending.name(ui.language), row{ui.tr("继续下载"), "", nil},
+		row{ui.tr("取消任务并退出"), "", func() { ui.done = true }})
 }
 
 func (ui *app) choose(title, note string, choices ...row) {
@@ -484,7 +488,9 @@ func (ui *app) edit(event *tcell.EventKey) {
 		}
 	case tcell.KeyEnter:
 		if len(field.text) == 0 || (!field.hidden && strings.TrimSpace(string(field.text)) == "") {
-			ui.popup.note = "请输入内容"
+			if field.tab == nil {
+				ui.popup.note = ui.tr("请输入内容")
+			}
 			return
 		}
 		ui.popup = nil
@@ -534,9 +540,9 @@ func qualityName(id int) string {
 
 func (ui *app) route() string {
 	if ui.options.DisableProxySite || ui.prefs.NoCDN {
-		return "直连"
+		return ui.tr("直连")
 	}
-	return "内置反代"
+	return ui.tr("内置反代")
 }
 
 func (ui *app) identity() string {
@@ -544,7 +550,7 @@ func (ui *app) identity() string {
 		return email
 	}
 	if ui.user.UserID > 0 {
-		return fmt.Sprintf("用户 %d", ui.user.UserID)
+		return fmt.Sprintf(ui.tr("用户 %d"), ui.user.UserID)
 	}
 	return "Qobuz"
 }

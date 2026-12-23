@@ -40,12 +40,12 @@ func (ui *app) credentials(options auth.Options, mode loginMode, next func()) *d
 		secret:   newEditor(options.AppSecret, true),
 		expanded: mode != tokenLogin || options.AppID != "" || options.AppSecret != "",
 	}
-	popup := &dialog{title: "应用凭证", form: form}
+	popup := &dialog{title: ui.tr("应用凭证"), form: form}
 	switch mode {
 	case tokenLogin:
-		popup.title = "Token 登录"
+		popup.title = ui.tr("Token 登录")
 	case browserLogin:
-		popup.title = "浏览器登录 · OAuth"
+		popup.title = ui.tr("浏览器登录 · OAuth")
 	}
 	if mode == tokenLogin || mode == browserLogin {
 		popup.onBack = func() { ui.signIn("", next) }
@@ -145,16 +145,16 @@ func (ui *app) submitCredentials() {
 	if form.mode == tokenLogin {
 		options.Token = form.token.value()
 		if options.Token == "" {
-			popup.invalidField(tokenField, "请输入 User Token")
+			popup.invalidField(tokenField, ui.tr("请输入 User Token"))
 			return
 		}
 	}
 	if options.AppID == "" && form.mode == browserLogin {
-		popup.invalidField(appIDField, "请输入匹配的 App ID")
+		popup.invalidField(appIDField, ui.tr("请输入匹配的 App ID"))
 		return
 	}
 	if form.mode == browserLogin && options.AppSecret == "" && (options.AppID != ui.user.AppID || ui.user.AppSecret == "") {
-		popup.invalidField(secretField, "请输入已注册应用的 App Secret")
+		popup.invalidField(secretField, ui.tr("请输入已注册应用的 App Secret"))
 		return
 	}
 	if ui.needsPassword(options) {
@@ -173,22 +173,22 @@ func (popup *dialog) invalidField(control credentialControl, note string) {
 	popup.note = note
 }
 
-func (popup *dialog) credentialError(err error) {
+func (popup *dialog) credentialError(err error, lang language) {
 	switch {
 	case errors.Is(err, api.ErrAppIDRejected):
-		popup.invalidField(appIDField, "App ID 不匹配")
+		popup.invalidField(appIDField, lang.tr("App ID 不匹配"))
 	case errors.Is(err, api.ErrInvalidSecret), errors.Is(err, auth.ErrOAuthApp):
-		popup.invalidField(secretField, "App Secret 验证失败")
+		popup.invalidField(secretField, lang.tr("App Secret 验证失败"))
 	case errors.Is(err, api.ErrTokenInvalid), errors.Is(err, auth.ErrLoginRequired):
 		if popup.form.mode == tokenLogin {
-			popup.invalidField(tokenField, "Token 未通过验证，请核对 Token 和 App ID")
+			popup.invalidField(tokenField, lang.tr("Token 未通过验证，请核对 Token 和 App ID"))
 		} else if popup.form.mode == manageApp {
-			popup.note = "当前 Token 未通过验证，请重新登录"
+			popup.note = lang.tr("当前 Token 未通过验证，请重新登录")
 		} else {
-			popup.note = explain(err)
+			popup.note = lang.explain(err)
 		}
 	default:
-		popup.note = explain(err)
+		popup.note = lang.explain(err)
 		var response *api.StatusError
 		if errors.Is(err, api.ErrRateLimited) && errors.As(err, &response) && response.RetryAfter != nil && *response.RetryAfter > 0 {
 			popup.deadline = time.Now().Add(*response.RetryAfter)
@@ -197,10 +197,10 @@ func (popup *dialog) credentialError(err error) {
 	}
 }
 
-func (popup *dialog) formStatus() string {
+func (popup *dialog) formStatus(lang language) string {
 	if !popup.deadline.IsZero() {
 		if delay := time.Until(popup.deadline); delay > 0 {
-			return fmt.Sprintf("限流 · %d 秒后重试", 1+(delay-1)/time.Second)
+			return fmt.Sprintf(lang.tr("限流 · %d 秒后重试"), 1+(delay-1)/time.Second)
 		}
 		popup.deadline = time.Time{}
 	}

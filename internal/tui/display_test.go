@@ -1,10 +1,62 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
 )
+
+func TestLanguageSelection(t *testing.T) {
+	for _, test := range []struct {
+		preference, system string
+		want               language
+	}{
+		{"", "zh_CN.UTF-8", chinese},
+		{"auto", "zh-Hant-TW", chinese},
+		{"auto", "en-GB", english},
+		{"auto", "fr_CA", english},
+		{"auto", "", english},
+		{"en", "zh-CN", english},
+		{"zh-CN", "en-US", chinese},
+	} {
+		got := resolveLanguage(test.preference, func() string { return test.system })
+		if got != test.want {
+			t.Errorf("preference %q, system %q: got %s, want %s", test.preference, test.system, got, test.want)
+		}
+	}
+}
+
+func TestSearchTabsFitAndSwitch(t *testing.T) {
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Fini()
+	ui := &app{screen: screen}
+	ui.push(home)
+	for _, lang := range []language{chinese, english} {
+		ui.language = lang
+		for _, w := range []int{26, 80, 120} {
+			screen.SetSize(w, 16)
+			ui.openSearch()
+			for _, category := range searchTypes {
+				ui.draw()
+				var text strings.Builder
+				for x := 0; x < w; {
+					r, _, _, size := screen.GetContent(x, 6)
+					text.WriteRune(r)
+					x += size
+				}
+				if ui.popup.note != category || !strings.Contains(text.String(), lang.tr(category)) {
+					t.Fatalf("%s/%d: missing search tab %s in %q", lang, w, category, text.String())
+				}
+				ui.key(tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone))
+			}
+			ui.back()
+		}
+	}
+}
 
 func TestWideTextAcrossFrames(t *testing.T) {
 	screen := tcell.NewSimulationScreen("UTF-8")

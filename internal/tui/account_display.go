@@ -1,15 +1,16 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
 )
 
-func maskedAppID(value string) string {
+func (ui *app) maskedAppID(value string) string {
 	digits := []rune(strings.TrimSpace(value))
 	if len(digits) == 0 {
-		return "自动获取"
+		return ui.tr("自动获取")
 	}
 	if len(digits) < 7 {
 		return "••••••"
@@ -20,7 +21,7 @@ func maskedAppID(value string) string {
 func (ui *app) connectionLabel() string {
 	route := ui.route()
 	if ui.options.ProxyURL != "" {
-		route += " + 传输代理"
+		route += ui.tr(" + 传输代理")
 	}
 	return route
 }
@@ -70,23 +71,23 @@ func (ui *app) accountPanel(left, top, width, room, actions int) int {
 			ui.text(left, top, width, ui.sessionLabel(), paint(snow, ink).Bold(true))
 			top++
 		}
-		ui.pair(left, top, width, "Token "+token, "应用 "+application, ink, checkColor(application))
-		ui.pair(left, top+1, width, maskedAppID(appID), ui.connectionLabel(), ink, blue)
+		ui.pair(left, top, width, "Token "+ui.tr(token), ui.tr("应用 ")+ui.tr(application), ink, checkColor(application))
+		ui.pair(left, top+1, width, ui.maskedAppID(appID), ui.connectionLabel(), ink, blue)
 		return top + 2
 	}
 	if space >= 5 {
-		name, status := ui.user.Email, "已保存"
+		name, status := ui.user.Email, ui.tr("已保存")
 		switch {
 		case ui.options.Token != "":
-			name, status = "Token 登录", "待登录"
+			name, status = ui.tr("Token 登录"), ui.tr("待登录")
 		case ui.options.Email != "":
-			name, status = ui.options.Email, "待登录"
+			name, status = ui.options.Email, ui.tr("待登录")
 		case ui.readError:
-			status = "仅本次使用"
+			status = ui.tr("仅本次使用")
 		case !ui.hasAccount():
-			name, status = "Qobuz", "未登录"
+			name, status = "Qobuz", ui.tr("未登录")
 		case !ui.persist:
-			status = "仅本次使用"
+			status = ui.tr("仅本次使用")
 		}
 		if name == "" {
 			name = ui.identity()
@@ -104,23 +105,24 @@ func (ui *app) accountPanel(left, top, width, room, actions int) int {
 		top++
 	}
 	if space >= 8 {
-		check := "尚未验证"
+		check := ui.tr("尚未验证")
 		if !ui.check.checkedAt.IsZero() {
-			check = ui.check.checkedAt.Format("15:04:05") + " 检查"
+			check = fmt.Sprintf(ui.tr("检查于 %s"), ui.check.checkedAt.Format("15:04:05"))
 		}
-		ui.pair(left, top+1, width, "会话", check, ink, muted)
+		ui.pair(left, top+1, width, ui.tr("会话"), check, ink, muted)
 		top += 2
 	}
-	ui.pair(left+1, top, width-2, "Token 状态", token, ink, checkColor(token))
-	ui.pair(left+1, top+1, width-2, "应用凭证", application, ink, checkColor(application))
-	ui.pair(left+1, top+2, width-2, "App ID", maskedAppID(appID), ink, snow)
-	ui.pair(left+1, top+3, width-2, "连接方式", ui.connectionLabel(), ink, blue)
+	ui.pair(left+1, top, width-2, ui.tr("Token 状态"), ui.tr(token), ink, checkColor(token))
+	ui.pair(left+1, top+1, width-2, ui.tr("应用凭证"), ui.tr(application), ink, checkColor(application))
+	ui.pair(left+1, top+2, width-2, "App ID", ui.maskedAppID(appID), ink, snow)
+	ui.pair(left+1, top+3, width-2, ui.tr("连接方式"), ui.connectionLabel(), ink, blue)
 	top += 4
 	if space >= 6 {
 		if space >= 9 && room-8 != actions*2 {
 			top++
 		}
-		ui.text(left, top, width, "管理  "+strings.Repeat("─", width-6), paint(muted, ink))
+		section := ui.tr("管理  ")
+		ui.text(left, top, width, section+strings.Repeat("─", max(0, width-cellWidth.StringWidth(section))), paint(muted, ink))
 		top++
 	}
 	return top
@@ -160,38 +162,39 @@ func (ui *app) credentialOverlay(width, height int) {
 	if spacious {
 		top++
 	}
-	status := popup.formStatus()
+	status := popup.formStatus(ui.language)
 	for _, control := range controls {
 		focused := form.focus == control
 		switch control {
 		case advancedOptions:
-			label, detail := "▸ 高级选项", "自动获取"
+			label, detail := ui.tr("▸ 高级选项"), ui.tr("自动获取")
 			if form.expanded {
-				label, detail = "▾ 高级选项", ""
+				label, detail = ui.tr("▾ 高级选项"), ""
 			} else if form.appID.value() != "" || form.secret.value() != "" {
-				detail = "自定义"
+				detail = ui.tr("自定义")
 			}
 			color := blue
 			if focused {
 				color = teal
 			}
 			ui.text(left, top, box, label, paint(color, tile).Bold(focused).Underline(focused))
-			ui.text(left+box-8, top, 8, detail, paint(muted, tile))
+			right := cellWidth.StringWidth(detail)
+			ui.text(left+box-right, top, right, detail, paint(muted, tile))
 			ui.bind(left, top, box, 1, popup.toggleAdvanced)
 			top++
 		case submitForm:
-			ui.pair(left, top, box, "连接方式", ui.connectionLabel(), tile, blue)
+			ui.pair(left, top, box, ui.tr("连接方式"), ui.connectionLabel(), tile, blue)
 			top++
 			if status != "" {
 				ui.text(left, top, box, status, paint(amber, tile).Bold(true))
 			}
 			top++
-			label := "验证并登录"
+			label := ui.tr("验证并登录")
 			switch form.mode {
 			case manageApp:
-				label = "验证并应用"
+				label = ui.tr("验证并应用")
 			case browserLogin:
-				label = "在浏览器中授权"
+				label = ui.tr("在浏览器中授权")
 			}
 			background, foreground := panel, teal
 			if !popup.deadline.IsZero() {
@@ -215,9 +218,9 @@ func (ui *app) credentialOverlay(width, height int) {
 		}
 	}
 	if stacked {
-		hints := "Tab 切换   Enter 确认   Ctrl U 清空"
+		hints := ui.tr("Tab 切换   Enter 确认   Ctrl U 清空")
 		if box < cellWidth.StringWidth(hints) {
-			hints = "Tab 切换  Enter 确认"
+			hints = ui.tr("Tab 切换  Enter 确认")
 		}
 		ui.text(left, top, box, hints, paint(muted, tile))
 	}
@@ -229,18 +232,18 @@ func (ui *app) credentialInput(control credentialControl, left, top, width int, 
 	label, placeholder := "User Token", ""
 	switch control {
 	case appIDField:
-		label, placeholder = "App ID", maskedAppID(ui.user.AppID)
+		label, placeholder = "App ID", ui.maskedAppID(ui.user.AppID)
 		if form.mode == browserLogin {
-			placeholder = "已注册的 App ID"
+			placeholder = ui.tr("已注册的 App ID")
 		}
 	case secretField:
-		label, placeholder = "App Secret", "自动获取"
+		label, placeholder = "App Secret", ui.tr("自动获取")
 		if form.mode == browserLogin {
-			placeholder = "已注册应用的密钥"
+			placeholder = ui.tr("已注册应用的密钥")
 		}
 		appID := form.appID.value()
 		if (appID == ui.user.AppID || appID == "" && form.mode != browserLogin) && ui.user.AppSecret != "" {
-			placeholder = "使用已有密钥"
+			placeholder = ui.tr("使用已有密钥")
 		}
 	}
 	color := muted

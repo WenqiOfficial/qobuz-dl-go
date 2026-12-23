@@ -2,7 +2,7 @@ package main
 
 import (
 	"bufio"
-	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -110,18 +110,6 @@ func validateDownloadFlags(cmd *cobra.Command, args []string) error {
 	return validateLoginFlags(cmd, args)
 }
 
-func downloadTarget(input string) (api.ResourceType, string, error) {
-	input = strings.TrimSpace(input)
-	if number, err := strconv.ParseUint(input, 10, 64); err == nil && number > 0 {
-		return api.TypeTrack, input, nil
-	}
-	kind, id, err := api.ParseURL(input)
-	if err != nil || (kind != api.TypeTrack && kind != api.TypeAlbum) {
-		return "", "", fmt.Errorf("expected a Qobuz track or album URL or a positive track ID")
-	}
-	return kind, id, nil
-}
-
 func newRootCommand() *cobra.Command {
 	var rootCmd = &cobra.Command{
 		Use:           "qobuz-dl-go",
@@ -157,64 +145,47 @@ func newRootCommand() *cobra.Command {
 	}
 	serveCmd.Flags().StringVarP(&flagPort, "port", "P", "8080", "Server port")
 
+	var albumPositions []int
 	var dlCmd = &cobra.Command{
 		Use:     "dl [track_id/url]",
 		Short:   "Download a track or album by ID or URL",
 		Args:    cobra.ExactArgs(1),
 		PreRunE: validateDownloadFlags,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resType, id, err := downloadTarget(args[0])
+			resType, id, err := api.DownloadTarget(args[0])
 			if err != nil {
 				return err
 			}
 
-			// Setup Client
-			client, _, err := setupClient(false)
+			if resType != api.TypeAlbum && cmd.Flags().Changed("tracks") {
+				return fmt.Errorf("--tracks requires an album URL (see qobuz-dl-go dl --help)")
+			}
+
+			cmd.SilenceUsage = true
+			eng, _, err := setupDownload(cmd)
 			if err != nil {
-				fmt.Printf("Error: %v\n", err)
-				os.Exit(1)
+				return err
 			}
 
-			fmt.Printf("Processing %s ID: %s\n", resType, id)
-
-			// Initialize Engine
-			eng := engine.New(client)
-
-			// Set concurrency if specified
-			if flagThreads > 0 {
-				eng.SetConcurrency(flagThreads)
-			}
-
-			// Default Output Dir from Config if not flagged
-			if flagOutputDir == "." {
-				// We could load config default here, but let's stick to current dir
-			}
-
+			output := cmd.OutOrStdout()
+			fmt.Fprintf(output, "Processing %s ID: %s\n", resType, id)
 			if resType == api.TypeAlbum {
-				// Album Download
-				err := eng.DownloadAlbum(context.Background(), id, flagQuality, flagOutputDir)
+				if cmd.Flags().Changed("tracks") {
+					err = eng.DownloadAlbumTracks(cmd.Context(), id, flagQuality, flagOutputDir, albumPositions)
+				} else {
+					err = eng.DownloadAlbum(cmd.Context(), id, flagQuality, flagOutputDir)
+				}
 				if err != nil {
-					fmt.Printf("Album download failed: %v\n", err)
-					os.Exit(1)
+					return fmt.Errorf("album download failed: %w", err)
 				}
 			} else {
-				// Track Download with simple progress
-				fmt.Printf("Downloading track %s...\n", id)
-				err := eng.DownloadTrack(context.Background(), id, flagQuality, flagOutputDir, func(current, total int64) {
-					if total > 0 {
-						percent := int(float64(current) / float64(total) * 100)
-						fmt.Printf("\r  Progress: %d%%", percent)
-					}
-				})
-
-				if err != nil {
-					fmt.Printf("\nDownload failed: %v\n", err)
-					os.Exit(1)
+				fmt.Fprintf(output, "Downloading track %s...\n", id)
+				if err := downloadTrack(cmd, eng, id); err != nil {
+					return err
 				}
-				fmt.Println("\n  Done!")
 			}
 
-			fmt.Println("Work complete!")
+			fmt.Fprintln(output, "Work complete!")
 			return nil
 		},
 	}
@@ -223,6 +194,7 @@ func newRootCommand() *cobra.Command {
 	dlCmd.Flags().IntVarP(&flagQuality, "quality", "q", 6, "Quality ID (5=MP3, 6=FLAC 16bit, 7=FLAC 24bit, 27=FLAC 24bit>96)")
 	dlCmd.Flags().StringVarP(&flagOutputDir, "output", "o", ".", "Output directory")
 	dlCmd.Flags().IntVarP(&flagThreads, "threads", "n", 3, "Number of concurrent download threads (1-10)")
+	dlCmd.Flags().IntSliceVar(&albumPositions, "tracks", nil, "Track positions in the album, starting at 1 (e.g. --tracks 1,3,5). Omit for the full album")
 
 	// Update Command
 	var updateCmd = &cobra.Command{
@@ -375,27 +347,20 @@ Search types:
 				return fmt.Errorf("unknown search type %q (use album, track, or artist)", searchType)
 			}
 
-			// Setup client
-			client, _, err := setupClient(false)
+			cmd.SilenceUsage = true
+			eng, reader, err := setupDownload(cmd)
 			if err != nil {
-				fmt.Printf("Error: %v\n", err)
-				os.Exit(1)
-			}
-
-			eng := engine.New(client)
-			if flagThreads > 0 {
-				eng.SetConcurrency(flagThreads)
+				return err
 			}
 
 			switch searchType {
 			case "album":
-				runAlbumSearch(client, eng, query)
+				return runAlbumSearch(cmd, reader, eng, query)
 			case "track":
-				runTrackSearch(client, eng, query)
-			case "artist":
-				runArtistSearch(client, eng, query)
+				return runTrackSearch(cmd, reader, eng, query)
+			default:
+				return runArtistSearch(cmd, reader, eng, query)
 			}
-			return nil
 		},
 	}
 
@@ -508,9 +473,8 @@ func padLeft(s string, targetWidth int) string {
 
 // readSelection reads user input and returns the selected 1-based index.
 // Returns -1 for quit, 0 for invalid input.
-func readSelection(max int) int {
-	reader := bufio.NewReader(os.Stdin)
-	fmt.Printf("\nEnter number to download (1-%d, q to quit): ", max)
+func readSelection(reader *bufio.Reader, output io.Writer, max int) int {
+	fmt.Fprintf(output, "\nEnter number to download (1-%d, q to quit): ", max)
 	line, _ := reader.ReadString('\n')
 	line = strings.TrimSpace(line)
 
@@ -526,24 +490,24 @@ func readSelection(max int) int {
 }
 
 // runAlbumSearch performs an album search and handles interactive download.
-func runAlbumSearch(client *api.Client, eng *engine.Engine, query string) {
-	fmt.Printf("Searching albums for %q...\n\n", query)
+func runAlbumSearch(cmd *cobra.Command, reader *bufio.Reader, eng *engine.Engine, query string) error {
+	output := cmd.OutOrStdout()
+	fmt.Fprintf(output, "Searching albums for %q...\n\n", query)
 
-	result, err := client.SearchAlbums(query, 10)
+	result, err := eng.Client.WithContext(cmd.Context()).SearchAlbums(query, 10)
 	if err != nil {
-		fmt.Printf("Search failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("search failed: %w", err)
 	}
 
 	items := result.Albums.Items
 	if len(items) == 0 {
-		fmt.Println("No albums found.")
-		return
+		fmt.Fprintln(output, "No albums found.")
+		return nil
 	}
 
 	// Display results
-	fmt.Println("  #  Artist - Album                                         Duration  Quality")
-	fmt.Println(strings.Repeat("─", 88))
+	fmt.Fprintln(output, "  #  Artist - Album                                         Duration  Quality")
+	fmt.Fprintln(output, strings.Repeat("─", 88))
 
 	for i, album := range items {
 		title := album.Title
@@ -560,47 +524,43 @@ func runAlbumSearch(client *api.Client, eng *engine.Engine, query string) {
 		displayPadded := padRight(display, maxDisplayWidth)
 		durPadded := padLeft(dur, 8)
 
-		fmt.Printf(" %2d  %s %s  [%s]\n", i+1, displayPadded, durPadded, tag)
+		fmt.Fprintf(output, " %2d  %s %s  [%s]\n", i+1, displayPadded, durPadded, tag)
 	}
 
 	// Interactive selection
-	sel := readSelection(len(items))
+	sel := readSelection(reader, output, len(items))
 	if sel == -1 {
-		return
+		return nil
 	}
 	if sel == 0 {
-		fmt.Println("Invalid selection.")
-		return
+		fmt.Fprintln(output, "Invalid selection.")
+		return nil
 	}
 
 	album := items[sel-1]
-	fmt.Println()
-	err = eng.DownloadAlbum(context.Background(), album.ID, flagQuality, flagOutputDir)
-	if err != nil {
-		fmt.Printf("Download failed: %v\n", err)
-		os.Exit(1)
-	}
+	fmt.Fprintln(output)
+	return eng.DownloadAlbum(cmd.Context(), album.ID, flagQuality, flagOutputDir)
 }
 
 // runTrackSearch performs a track search and handles interactive download.
-func runTrackSearch(client *api.Client, eng *engine.Engine, query string) {
-	fmt.Printf("Searching tracks for %q...\n\n", query)
+func runTrackSearch(cmd *cobra.Command, reader *bufio.Reader, eng *engine.Engine, query string) error {
+	output := cmd.OutOrStdout()
+	fmt.Fprintf(output, "Searching tracks for %q...\n\n", query)
 
-	result, err := client.SearchTracks(query, 10)
+	result, err := eng.Client.WithContext(cmd.Context()).SearchTracks(query, 10)
 	if err != nil {
-		fmt.Printf("Search failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("search failed: %w", err)
 	}
 
 	items := result.Tracks.Items
 	if len(items) == 0 {
-		fmt.Println("No tracks found.")
-		return
+		fmt.Fprintln(output, "No tracks found.")
+		return nil
 	}
 
 	// Display results
-	fmt.Println("  #  Artist - Title                                       Duration  Quality")
-	fmt.Println(strings.Repeat("─", 78))
+	fmt.Fprintln(output, "  #  Artist - Title                                       Duration  Quality")
+	fmt.Fprintln(output, strings.Repeat("─", 78))
 
 	for i, track := range items {
 		title := track.Title
@@ -616,93 +576,129 @@ func runTrackSearch(client *api.Client, eng *engine.Engine, query string) {
 		displayPadded := padRight(display, maxDisplayWidth)
 		durPadded := padLeft(dur, 8)
 
-		fmt.Printf(" %2d  %s %s  [%s]\n", i+1, displayPadded, durPadded, tag)
+		fmt.Fprintf(output, " %2d  %s %s  [%s]\n", i+1, displayPadded, durPadded, tag)
 	}
 
 	// Interactive selection
-	sel := readSelection(len(items))
+	sel := readSelection(reader, output, len(items))
 	if sel == -1 {
-		return
+		return nil
 	}
 	if sel == 0 {
-		fmt.Println("Invalid selection.")
-		return
+		fmt.Fprintln(output, "Invalid selection.")
+		return nil
 	}
 
 	track := items[sel-1]
-	trackID := strconv.Itoa(track.ID)
-	fmt.Printf("\nDownloading %s - %s...\n", track.Performer.Name, track.Title)
+	fmt.Fprintf(output, "\nDownloading %s - %s...\n", track.Performer.Name, track.Title)
+	return downloadTrack(cmd, eng, strconv.Itoa(track.ID))
+}
 
-	err = eng.DownloadTrack(context.Background(), trackID, flagQuality, flagOutputDir, func(current, total int64) {
-		if total > 0 {
-			percent := int(float64(current) / float64(total) * 100)
-			fmt.Printf("\r  Progress: %d%%", percent)
+func downloadTrack(cmd *cobra.Command, eng *engine.Engine, trackID string) error {
+	output := cmd.OutOrStdout()
+	// Album downloads use the engine's own display. Keep these callbacks local
+	// to the single track, including tracks picked from search results.
+	single := *eng
+	var result engine.Progress
+	single.OnProgress = func(progress engine.Progress) {
+		result = progress
+		t := progress.Transfer
+		switch {
+		case t.Err != nil:
+			fmt.Fprintf(output, "\n[Retry] %s\n", t)
+		case t.Attempt > 0 && t.Total > 0:
+			fmt.Fprintf(output, "\r  %3d%%  %-58s", progress.Percent, t)
+		case t.Attempt > 0:
+			fmt.Fprintf(output, "\r  %-64s", t)
 		}
-	})
-	if err != nil {
-		fmt.Printf("\nDownload failed: %v\n", err)
-		os.Exit(1)
 	}
-	fmt.Println("\n  Done!")
+	err := single.DownloadTrack(cmd.Context(), trackID, flagQuality, flagOutputDir, nil)
+	if errors.Is(err, engine.ErrPreviewSkipped) {
+		fmt.Fprintln(output, "Skipped preview.")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("download failed: %w", err)
+	}
+	printTrackResult(output, result)
+	return nil
+}
+
+func printTrackResult(output io.Writer, result engine.Progress) {
+	quality := result.Transfer.Quality
+	switch {
+	case result.Previews > 0 && quality == "":
+		fmt.Fprintf(output, "[Skip] Preview already exists: %q\n", result.Title)
+	case result.Skipped > 0:
+		fmt.Fprintf(output, "[Skip] File already exists: %q\n", result.Title)
+	case result.Previews > 0:
+		fmt.Fprintf(output, "\n  Saved [Preview] (%s).\n", quality)
+	case result.Transfer.Source != "":
+		fmt.Fprintf(output, "\n  Done! %s from %q\n", quality, result.Transfer.Source)
+	case quality != "":
+		fmt.Fprintf(output, "\n  Done! %s\n", quality)
+	default:
+		fmt.Fprintln(output, "\n  Done!")
+	}
 }
 
 // runArtistSearch performs an artist search, then lists albums for download.
-func runArtistSearch(client *api.Client, eng *engine.Engine, query string) {
-	fmt.Printf("Searching artists for %q...\n\n", query)
+func runArtistSearch(cmd *cobra.Command, reader *bufio.Reader, eng *engine.Engine, query string) error {
+	output := cmd.OutOrStdout()
+	fmt.Fprintf(output, "Searching artists for %q...\n\n", query)
 
+	client := eng.Client.WithContext(cmd.Context())
 	result, err := client.SearchArtists(query, 10)
 	if err != nil {
-		fmt.Printf("Search failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("search failed: %w", err)
 	}
 
 	items := result.Artists.Items
 	if len(items) == 0 {
-		fmt.Println("No artists found.")
-		return
+		fmt.Fprintln(output, "No artists found.")
+		return nil
 	}
 
 	// Display artist results
-	fmt.Println("  #  Artist                                                        Albums")
-	fmt.Println(strings.Repeat("─", 78))
+	fmt.Fprintln(output, "  #  Artist                                                        Albums")
+	fmt.Fprintln(output, strings.Repeat("─", 78))
 
 	for i, artist := range items {
 		display := artist.Name
 		maxDisplayWidth := 62
 		displayPadded := padRight(display, maxDisplayWidth)
 
-		fmt.Printf(" %2d  %s %5d\n", i+1, displayPadded, artist.AlbumsCount)
+		fmt.Fprintf(output, " %2d  %s %5d\n", i+1, displayPadded, artist.AlbumsCount)
 	}
 
 	// Select artist
-	sel := readSelection(len(items))
+	sel := readSelection(reader, output, len(items))
 	if sel == -1 {
-		return
+		return nil
 	}
 	if sel == 0 {
-		fmt.Println("Invalid selection.")
-		return
+		fmt.Fprintln(output, "Invalid selection.")
+		return nil
 	}
 
 	artist := items[sel-1]
-	fmt.Printf("\nLoading albums for %s...\n\n", artist.Name)
+	fmt.Fprintf(output, "\nLoading albums for %s...\n\n", artist.Name)
 
 	// Fetch artist's albums
 	artistResp, err := client.GetArtistAlbums(strconv.Itoa(artist.ID), 10, 0)
 	if err != nil {
-		fmt.Printf("Failed to get artist albums: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to get artist albums: %w", err)
 	}
 
 	albums := artistResp.Albums.Items
 	if len(albums) == 0 {
-		fmt.Println("No albums found for this artist.")
-		return
+		fmt.Fprintln(output, "No albums found for this artist.")
+		return nil
 	}
 
 	// Display album list
-	fmt.Println("  #  Album                                                Duration  Quality")
-	fmt.Println(strings.Repeat("─", 78))
+	fmt.Fprintln(output, "  #  Album                                                Duration  Quality")
+	fmt.Fprintln(output, strings.Repeat("─", 78))
 
 	for i, album := range albums {
 		title := album.Title
@@ -717,26 +713,22 @@ func runArtistSearch(client *api.Client, eng *engine.Engine, query string) {
 		displayPadded := padRight(title, maxDisplayWidth)
 		durPadded := padLeft(dur, 8)
 
-		fmt.Printf(" %2d  %s %s  [%s]\n", i+1, displayPadded, durPadded, tag)
+		fmt.Fprintf(output, " %2d  %s %s  [%s]\n", i+1, displayPadded, durPadded, tag)
 	}
 
 	// Select album
-	sel = readSelection(len(albums))
+	sel = readSelection(reader, output, len(albums))
 	if sel == -1 {
-		return
+		return nil
 	}
 	if sel == 0 {
-		fmt.Println("Invalid selection.")
-		return
+		fmt.Fprintln(output, "Invalid selection.")
+		return nil
 	}
 
 	album := albums[sel-1]
-	fmt.Println()
-	err = eng.DownloadAlbum(context.Background(), album.ID, flagQuality, flagOutputDir)
-	if err != nil {
-		fmt.Printf("Download failed: %v\n", err)
-		os.Exit(1)
-	}
+	fmt.Fprintln(output)
+	return eng.DownloadAlbum(cmd.Context(), album.ID, flagQuality, flagOutputDir)
 }
 
 // showVersionInfo displays version information and checks for updates

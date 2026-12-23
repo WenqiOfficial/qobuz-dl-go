@@ -4,6 +4,10 @@ package engine
 
 import (
 	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/api"
@@ -23,7 +27,7 @@ func NewTagger() *Tagger {
 // It automatically detects the file format based on extension and uses
 // the appropriate tagging method (Vorbis Comments for FLAC, ID3v2 for MP3).
 func (t *Tagger) WriteTags(filePath string, track *api.TrackMetadata, album *api.AlbumMetadata, coverData []byte) error {
-	lowerPath := strings.ToLower(filePath)
+	lowerPath := strings.TrimSuffix(strings.ToLower(filePath), ".part")
 
 	switch {
 	case strings.HasSuffix(lowerPath, ".mp3"):
@@ -39,9 +43,23 @@ func (t *Tagger) WriteTags(filePath string, track *api.TrackMetadata, album *api
 // WriteFlacTags writes Vorbis Comments and Picture block to a FLAC file.
 // Implements Vorbis Comment specification (https://xiph.org/vorbis/doc/v-comment.html).
 func (t *Tagger) WriteFlacTags(filePath string, track *api.TrackMetadata, album *api.AlbumMetadata, coverData []byte) error {
-	f, err := flac.ParseFile(filePath)
+	src, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	// Parse just the metadata. ParseFile loads all frames into memory and
+	// indexes the first two bytes even when the stream is truncated.
+	f, err := flac.ParseMetadata(src)
 	if err != nil {
 		return fmt.Errorf("failed to parse flac file: %w", err)
+	}
+	var syncCode [2]byte
+	if _, err := io.ReadFull(src, syncCode[:]); err != nil {
+		return fmt.Errorf("failed to read first FLAC frame: %w", err)
+	}
+	if syncCode[0] != 0xff || syncCode[1]>>2 != 0x3e {
+		return flac.ErrorNoSyncCode
 	}
 
 	// 1. Vorbis Comments
@@ -187,7 +205,7 @@ func (t *Tagger) WriteFlacTags(filePath string, track *api.TrackMetadata, album 
 	// 2. Cover Art (Picture Block)
 	if len(coverData) > 0 {
 		pic := NewPicture()
-		pic.MIME = "image/jpeg"
+		pic.MIME = http.DetectContentType(coverData)
 		pic.Description = "Cover"
 		pic.PictureType = PictureTypeCoverFront
 		pic.ImageData = coverData
@@ -198,10 +216,33 @@ func (t *Tagger) WriteFlacTags(filePath string, track *api.TrackMetadata, album 
 		})
 	}
 
-	if err = f.Save(filePath); err != nil {
-		return fmt.Errorf("failed to save tags: %w", err)
+	// FLAC block lengths occupy three bytes. Never silently truncate them.
+	for _, block := range f.Meta {
+		if len(block.Data) > 0xffffff {
+			return fmt.Errorf("FLAC metadata block too large: %d bytes", len(block.Data))
+		}
 	}
-	return nil
+	dst, err := os.CreateTemp(filepath.Dir(filePath), ".qobuz-tags-*.part")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dst.Name())
+	defer dst.Close()
+	f.Frames = syncCode[:]
+	if _, err := dst.Write(f.Marshal()); err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		return err
+	}
+	// Windows requires both file handles closed before replacement.
+	if err := dst.Close(); err != nil {
+		return err
+	}
+	if err := src.Close(); err != nil {
+		return err
+	}
+	return os.Rename(dst.Name(), filePath)
 }
 
 // addTag adds a Vorbis Comment tag. Skips empty values.

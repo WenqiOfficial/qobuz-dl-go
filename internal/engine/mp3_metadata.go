@@ -3,6 +3,8 @@ package engine
 
 import (
 	"fmt"
+	"net/http"
+	"os"
 
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/api"
 
@@ -12,9 +14,25 @@ import (
 // WriteMp3Tags writes ID3v2 metadata tags and optional cover art to an MP3 file.
 // Implements ID3v2.4 specification with backwards compatibility for ID3v2.3.
 func (t *Tagger) WriteMp3Tags(filePath string, track *api.TrackMetadata, album *api.AlbumMetadata, coverData []byte) error {
-	tag, err := id3v2.Open(filePath, id3v2.Options{Parse: true})
+	src, err := os.Open(filePath)
 	if err != nil {
 		return fmt.Errorf("failed to open mp3 file: %w", err)
+	}
+	// The ID3 parser treats any untagged input as audio. Check for the
+	// MPEG frame sync or an ID3 header before adding a tag to it.
+	var header [3]byte
+	if _, err := src.ReadAt(header[:], 0); err != nil {
+		src.Close()
+		return fmt.Errorf("failed to read MP3 header: %w", err)
+	}
+	if string(header[:]) != "ID3" && (header[0] != 0xff || header[1]&0xe0 != 0xe0) {
+		src.Close()
+		return fmt.Errorf("invalid MP3 header")
+	}
+	tag, err := id3v2.ParseReader(src, id3v2.Options{Parse: true})
+	if err != nil {
+		src.Close()
+		return fmt.Errorf("failed to parse MP3 file: %w", err)
 	}
 	defer tag.Close()
 
@@ -154,7 +172,7 @@ func (t *Tagger) WriteMp3Tags(filePath string, track *api.TrackMetadata, album *
 	if len(coverData) > 0 {
 		pic := id3v2.PictureFrame{
 			Encoding:    id3v2.EncodingUTF8,
-			MimeType:    "image/jpeg",
+			MimeType:    http.DetectContentType(coverData),
 			PictureType: id3v2.PTFrontCover,
 			Description: "Cover",
 			Picture:     coverData,

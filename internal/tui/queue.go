@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -22,21 +23,24 @@ const (
 	cancelled
 	failed
 	completed
+	limited
 	skipped
 )
 
 type job struct {
 	resource
-	prefs    config.Config
-	state    jobState
-	problem  string
-	failure  error
-	cancel   context.CancelFunc
-	finished chan struct{}
-	latest   atomic.Pointer[engine.Progress]
-	preview  string
-	answer   chan bool
-	retried  bool
+	album     *api.AlbumMetadata
+	positions []int
+	prefs     config.Config
+	state     jobState
+	problem   string
+	failure   error
+	cancel    context.CancelFunc
+	finished  chan struct{}
+	latest    atomic.Pointer[engine.Progress]
+	question  transferQuestion
+	answer    chan bool
+	retried   bool
 }
 
 func (task *job) name(lang language) string {
@@ -68,10 +72,19 @@ func (task *job) label(lang language) string {
 			return lang.tr("验证账户")
 		}
 		if task.answer != nil {
+			if task.question.alternative != nil {
+				return lang.tr("待确认发行版")
+			}
+			if task.question.downgrade != nil {
+				return lang.tr("待确认降级")
+			}
 			return lang.tr("待确认试听")
 		}
-		if progress := task.latest.Load(); progress != nil && progress.Total > 1 {
-			return fmt.Sprintf("%d/%d · %d%%", progress.Completed+progress.Skipped, progress.Total, progress.Percent)
+		if progress := task.latest.Load(); progress != nil {
+			if task.album == nil {
+				return lang.transferStatus(progress.Transfer, progress.Percent)
+			}
+			return fmt.Sprintf("%d/%d · %d%%", progress.Completed+progress.Skipped+progress.Previews+progress.Restricted+progress.Failed, progress.Total, progress.Percent)
 		}
 		return fmt.Sprintf("%d%%", task.percent())
 	case stopping:
@@ -79,26 +92,43 @@ func (task *job) label(lang language) string {
 	case cancelled:
 		return lang.tr("已取消")
 	case failed:
-		return lang.explain(task.failure)
+		return lang.downloadError(task.failure)
 	case skipped:
+		if errors.Is(task.failure, api.ErrTrackUnavailable) {
+			return lang.tr("受限")
+		}
+		if errors.Is(task.failure, engine.ErrPreviewSkipped) {
+			return lang.tr("已跳过试听")
+		}
 		return lang.tr("已跳过")
-	case completed:
-		if progress := task.latest.Load(); progress != nil && progress.Skipped > 0 {
-			return fmt.Sprintf(lang.tr("完成 %d · 跳过 %d"), progress.Completed, progress.Skipped)
+	case limited, completed:
+		if progress := task.latest.Load(); progress != nil {
+			if task.album == nil && progress.Previews > 0 {
+				return withQuality(lang.tr("已保存试听"), progress.Transfer)
+			}
+			if task.album == nil && progress.Transfer.Quality != "" {
+				return withQuality(lang.tr("已完成"), progress.Transfer)
+			}
+			if report := lang.report(progress); report != "" {
+				return report
+			}
 		}
 		return lang.tr("已完成")
 	}
 	return ""
 }
 
-func (ui *app) enqueue(target resource, prefs config.Config) bool {
+func (ui *app) enqueue(target resource, prefs config.Config, picker *albumPicker) bool {
+	task := &job{resource: target, prefs: prefs}
+	if picker != nil {
+		task.album, task.positions = picker.album, picker.positions()
+	}
 	for _, existing := range ui.jobs {
-		if existing.id == target.id && existing.kind == target.kind && existing.state <= stopping && existing.prefs.Output == prefs.Output {
+		if existing.id == target.id && existing.kind == target.kind && existing.state <= stopping && existing.prefs.Output == prefs.Output && slices.Equal(task.positions, existing.positions) {
 			ui.notify(ui.tr("已在下载队列中"))
 			return false
 		}
 	}
-	task := &job{resource: target, prefs: prefs}
 	ui.jobs = append(ui.jobs, task)
 	ui.notify(ui.tr("已加入队列 · ") + task.name(ui.language))
 	ui.startNext()
@@ -186,50 +216,68 @@ func (ui *app) transfer(ctx context.Context, task *job, client *api.Client) erro
 	worker.SetConcurrency(task.prefs.Threads)
 	worker.OnProgress = func(progress engine.Progress) { task.latest.Store(&progress) }
 	worker.ConfirmPreview = func(title string) bool {
-		answer := make(chan bool, 1)
-		select {
-		case ui.events <- func() {
-			if task.state == running {
-				task.preview, task.answer = title, answer
-			}
-		}:
-		case <-ctx.Done():
-			return false
-		}
-		select {
-		case allowed := <-answer:
-			return allowed
-		case <-ctx.Done():
-			return false
-		}
+		return ui.confirmTransfer(ctx, task, transferQuestion{title: title})
+	}
+	worker.ConfirmAlternative = func(request engine.Alternative) bool {
+		return ui.confirmTransfer(ctx, task, transferQuestion{title: request.Title, alternative: &request})
+	}
+	worker.ConfirmDowngrade = func(request engine.Downgrade) bool {
+		return ui.confirmTransfer(ctx, task, transferQuestion{title: request.Title, downgrade: &request})
 	}
 	if task.kind == api.TypeAlbum {
-		return worker.DownloadAlbum(ctx, task.id, task.prefs.Quality, task.prefs.Output)
+		return worker.DownloadSelection(ctx, task.album, task.prefs.Quality, task.prefs.Output, task.positions)
 	}
-	return worker.DownloadTrack(ctx, task.id, task.prefs.Quality, task.prefs.Output, func(current, total int64) {
-		if total <= 0 {
+	return worker.DownloadTrack(ctx, task.id, task.prefs.Quality, task.prefs.Output, nil)
+}
+
+type transferQuestion struct {
+	title       string
+	alternative *engine.Alternative
+	downgrade   *engine.Downgrade
+}
+
+// Album workers serialize questions. Only the event loop owns the visible
+// prompt, and cancellation unblocks a worker waiting on any question.
+func (ui *app) confirmTransfer(ctx context.Context, task *job, question transferQuestion) bool {
+	answer := make(chan bool, 1)
+	select {
+	case ui.events <- func() {
+		if task.state != running || ctx.Err() != nil {
+			answer <- false
 			return
 		}
-		var progress engine.Progress
-		if last := task.latest.Load(); last != nil {
-			progress = *last
+		task.question, task.answer = question, answer
+		inQueue := ui.popup == nil && (ui.current().job == task || ui.current().page == tasks)
+		inDetails := ui.popup != nil && ui.popup.transfer != nil && ui.popup.transfer.task == task
+		if inQueue || inDetails {
+			ui.jobActions(task)
 		}
-		progress.Percent = min(100, int(current*100/total))
-		task.latest.Store(&progress)
-	})
+	}:
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case allowed := <-answer:
+		return allowed
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func (ui *app) finish(task *job, client *api.Client, err error) {
 	task.cancel()
-	task.answer = nil
+	task.answer, task.question = nil, transferQuestion{}
 	ui.active = nil
 	switch {
 	case err == nil:
 		task.state = completed
+		if p := task.latest.Load(); p != nil && p.Previews+p.Restricted > 0 {
+			task.state = limited
+		}
 	case task.state == stopping || errors.Is(err, context.Canceled):
 		task.state = cancelled
-	case errors.Is(err, engine.ErrPreviewSkipped):
-		task.state = skipped
+	case errors.Is(err, engine.ErrPreviewSkipped), errors.Is(err, api.ErrTrackUnavailable):
+		task.state, task.failure = skipped, err
 	default:
 		task.state, task.failure = failed, err
 		if errors.Is(err, api.ErrRateLimited) {
@@ -279,14 +327,28 @@ func (ui *app) jobActions(task *job) {
 		answer := task.answer
 		respond := func(allow bool) {
 			if task.answer == answer {
-				task.answer = nil
+				task.answer, task.question = nil, transferQuestion{}
 				answer <- allow
 			}
 		}
-		ui.choose(ui.tr("疑似试听片段"), task.preview,
-			row{ui.tr("跳过"), "", func() { respond(false) }},
-			row{ui.tr("继续下载"), "", func() { respond(true) }},
-			row{ui.tr("取消任务"), "", func() { task.state = stopping; task.cancel() }})
+		title, decline, accept := ui.tr("试听片段 · 非完整曲目"), ui.tr("跳过"), ui.tr("另存为 [Preview]")
+		if d := task.question.downgrade; d != nil {
+			title, decline, accept = ui.tr("降低音质？"), ui.tr("不降级"), fmt.Sprintf(ui.tr("改用 %s"), d.To)
+		} else if task.question.alternative != nil {
+			title, decline, accept = ui.tr("换用其他发行版？"), ui.tr("不更换"), ui.tr("从头下载")
+		}
+		ui.choose(title, task.question.title,
+			row{decline, "", func() { respond(false) }},
+			row{accept, "", func() { respond(true) }},
+			row{ui.tr("取消任务"), "", func() {
+				task.state = stopping
+				task.cancel()
+				respond(false)
+			}})
+		if task.question.downgrade != nil || task.question.alternative != nil {
+			ui.popup.transfer = &transferPanel{task: task, index: -1}
+		}
+		ui.popup.onBack = func() { respond(false) }
 		return
 	}
 	if task.state == stopping {
@@ -320,7 +382,17 @@ func (ui *app) jobActions(task *job) {
 		return
 	}
 	var options []row
-	if task.state != completed {
+	if task.album != nil {
+		options = append(options, row{ui.tr("重新选曲"), "", func() {
+			v := ui.push(download)
+			v.target, v.selected = task.resource, 3
+			v.picker = &albumPicker{album: task.album, selected: make([]bool, len(task.album.Tracks.Items))}
+			for _, pos := range task.positions {
+				v.picker.selected[pos-1] = true
+			}
+		}})
+	}
+	if task.state != completed && task.state != limited {
 		options = append(options, row{ui.tr("重试"), "", func() {
 			if !ui.resume() {
 				return
@@ -333,6 +405,9 @@ func (ui *app) jobActions(task *job) {
 		}})
 	}
 	options = append(options, row{ui.tr("移除记录"), "", func() {
+		if ui.current().job == task {
+			ui.back()
+		}
 		for index, item := range ui.jobs {
 			if item == task {
 				ui.jobs = append(ui.jobs[:index], ui.jobs[index+1:]...)

@@ -8,7 +8,11 @@ Run `qobuz-dl-go` or `qobuz-dl-go tui` in an interactive terminal. Navigate with
 
 The interface follows your system language by default. Chinese locales use Simplified Chinese. Other or unknown locales use English. Choose **Settings → Language / 语言** to select **System default**, **简体中文** or **English**. Your choice takes effect immediately and is saved separately in `config.json` next to the executable. Press `Ctrl+L` to redraw the screen.
 
-Press `/` to search and Tab to switch between albums, tracks and artists. Select a track or album, then press Enter to queue it. Wide terminals show a queue on the right. Press `F2` to manage tasks, cancel or retry a download, or answer a pending preview prompt. Downloads run inside the app. Quitting with unfinished tasks prompts for confirmation.
+Press `/` to search and Tab to switch between albums, tracks and artists. Paste an album URL or choose an album from search results to see the track list and playback restrictions.
+
+- All tracks start selected. Use the arrow keys to move and Space, Enter or a mouse click to toggle a track. Press `A` for all or none, `P` to exclude tracks the catalog marks as restricted or preview-only, and `D` to queue your selection. Actual availability is checked when requesting audio.
+- Press `F2` and open an album for per-track progress, existing files and playback restrictions. **Task actions** lets you cancel, retry the same selection or choose tracks again. Quitting with pending work asks for confirmation.
+- Press `F2` when a preview decision is pending. The default action skips it. Only **Save as [Preview]** saves the excerpt. Esc skips it. Unmarked clips saved by older versions are left untouched.
 
 The home screen reads the local account offline. Search and download check the session when needed. After sign-in, choose **Remember account** to remember the account or **This session only** to use it for this session. The pending action then resumes. Run `tui --nosave` to keep new credentials in memory only.
 
@@ -41,9 +45,22 @@ Pass a track or album URL, or a numeric track ID.
 # Download an album
 ./qobuz-dl-go dl https://play.qobuz.com/album/j3wq4jjuhznjb
 
+# Download positions 1, 3 and 5 in album order, counting across discs
+./qobuz-dl-go dl https://play.qobuz.com/album/j3wq4jjuhznjb --tracks 1,3,5
+
 # Download a single track
 ./qobuz-dl-go dl https://play.qobuz.com/track/123456
 ```
+
+The CLI and terminal UI share selection, quality fallback, preview detection and file checks. Albums continue past restricted tracks and report them separately. The CLI only saves an excerpt when you enter `y` or `yes`, and adds `[Preview]` to its filename. Move any conflicting empty file or directory before retrying.
+
+### Interrupted downloads
+
+Press `F2` and open a single track or a track within an album to see the actual quality, bytes received, total size, attempt count and failure reason. The CLI shows these details in its progress and retry messages.
+
+- After an interrupted transfer, the downloader requests a fresh URL for the same quality. It makes up to three attempts per source. It resumes only when the file identifier, total length and byte range match. Otherwise it restarts or stops. Resume applies to the running job only. Cancelling removes the partial file.
+- If a high-resolution FLAC keeps cutting out, the downloader may offer another release with the same recording code (ISRC), performer, title, version, duration and quality. Choose **Download from start** to keep the original filename and album tags. Transfer details show the source album. Mastering can vary between releases.
+- If no matching release is available, you decline it or the other transfer also cuts out, you can separately approve FLAC 16-bit / 44.1 kHz for the original track. Both prompts default to declining. Enter `y` or `yes` in the CLI to accept. Each change starts a new file. Previews, access denials and rate limits do not trigger either option.
 
 ## 2. Sign-in and account status
 
@@ -131,10 +148,6 @@ Use the `search` command to search and download:
 ```
 
 Search results are displayed as an interactive list. Select an item to download. You can set download preferences such as quality and proxy in advance.
-
-### Preview confirmation
-
-Single tracks, albums and search downloads compare the catalog duration with the audio response. A complete short track normally needs no confirmation. If a three-minute track returns only 30 seconds, the app asks once before writing audio. Enter `y` or `yes` to continue. An empty answer or end of input skips the track and lets the album continue. In the TUI, press `F2` to respond.
 
 ## 7. Concurrent Downloads
 

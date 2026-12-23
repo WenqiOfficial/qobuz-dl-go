@@ -36,7 +36,6 @@ func (ui *app) rows() []row {
 		return []row{
 			{ui.tr("下载"), qualityName(ui.prefs.Quality), func() {
 				ui.push(download)
-				ui.target = resource{}
 				ui.editTarget()
 			}},
 			{ui.tr("搜索"), ui.tr("专辑 · 单曲 · 艺人"), ui.openSearch},
@@ -48,27 +47,9 @@ func (ui *app) rows() []row {
 	case account:
 		return ui.accountRows()
 	case download:
-		title := ui.target.displayTitle(ui.language)
-		if title == "" {
-			title = ui.tr("链接或单曲 ID")
-		}
-		return []row{
-			{ui.tr("曲目 / 专辑"), title, ui.editTarget},
-			{ui.tr("音质"), qualityName(ui.prefs.Quality), ui.pickQuality},
-			{ui.tr("目录"), ui.prefs.Output, ui.pickDirectory},
-			{ui.tr("加入下载队列"), "", func() {
-				if ui.target.id == "" {
-					ui.editTarget()
-					return
-				}
-				target := ui.target
-				ui.withLogin(func() {
-					if ui.enqueue(target, ui.prefs) {
-						ui.back()
-					}
-				})
-			}},
-		}
+		return ui.downloadRows(current)
+	case trackDetails:
+		return ui.detailRows(current.job)
 	case settings:
 		return ui.settingsRows()
 	case updates:
@@ -76,7 +57,7 @@ func (ui *app) rows() []row {
 	case tasks:
 		var items []row
 		for _, task := range ui.jobs {
-			items = append(items, row{task.name(ui.language), task.label(ui.language), func() { ui.jobActions(task) }})
+			items = append(items, row{task.name(ui.language), task.label(ui.language), func() { ui.openJob(task) }})
 		}
 		return items
 	case search, albums:
@@ -90,8 +71,8 @@ func (ui *app) rows() []row {
 					ui.find(result, ui.query, ui.searchType)
 					return
 				}
-				ui.target = result
-				ui.push(download).selected = 3
+				ui.push(download)
+				ui.setTarget(result)
 			}})
 		}
 		return items
@@ -107,22 +88,12 @@ func (ui *app) editTarget() {
 		ui.popup = prompt
 	}
 	ui.prompt(ui.tr("下载"), ui.tr("Qobuz 链接或单曲 ID"), "", false, func(value string) {
-		value = strings.TrimSpace(value)
-		kind, id, err := api.ParseURL(value)
+		kind, id, err := api.DownloadTarget(value)
 		if err != nil {
-			number, parseErr := strconv.ParseUint(value, 10, 64)
-			if parseErr != nil || number == 0 {
-				reject("请输入有效的专辑链接、单曲链接或单曲 ID")
-				return
-			}
-			kind, id = api.TypeTrack, value
-		}
-		if kind != api.TypeTrack && kind != api.TypeAlbum {
-			reject("当前支持单曲和专辑")
+			reject("请输入有效的专辑链接、单曲链接或单曲 ID")
 			return
 		}
-		ui.target = resource{kind: kind, id: id}
-		ui.current().selected = 3
+		ui.setTarget(resource{kind: kind, id: id})
 	})
 	prompt = ui.popup
 }

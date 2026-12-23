@@ -4,29 +4,31 @@
 
 ## Full-screen terminal
 
-Run `qobuz-dl-go` or `qobuz-dl-go tui` in an interactive terminal. The menus use Chinese labels. Navigate with the arrow keys and Enter, number keys, or the mouse. Press `Esc` to go back, `F1` for home, and `Q` to quit.
+Run `qobuz-dl-go` or `qobuz-dl-go tui` in an interactive terminal. Navigate with the arrow keys and Enter, number keys, or the mouse. Press `Esc` to go back, `F1` for home, and `Q` to quit.
+
+The interface follows your system language by default. Chinese locales use Simplified Chinese. Other or unknown locales use English. Choose **Settings → Language / 语言** to select **System default**, **简体中文** or **English**. Your choice takes effect immediately and is saved separately in `config.json` next to the executable. Press `Ctrl+L` to redraw the screen.
 
 Press `/` to search and Tab to switch between albums, tracks and artists. Select a track or album, then press Enter to queue it. Wide terminals show a queue on the right. Press `F2` to manage tasks, cancel or retry a download, or answer a pending preview prompt. Downloads run inside the app. Quitting with unfinished tasks prompts for confirmation.
 
-The home screen reads the local account offline. Search and download check the session when needed. After sign-in, choose 记住此账户 to remember the account or 仅本次使用 to use it for this session. The pending action then resumes. Run `tui --nosave` to keep new credentials in memory only.
+The home screen reads the local account offline. Search and download check the session when needed. After sign-in, choose **Remember account** to remember the account or **This session only** to use it for this session. The pending action then resumes. Run `tui --nosave` to keep new credentials in memory only.
 
 ### Token sign-in
 
-1. Choose 账户 → 登录 → Token 登录, paste the user token and press Enter. The app tries existing app credentials first and discovers missing credentials automatically.
-2. If the token requires a particular app, click 高级选项 or press Tab and Enter. Supply the App ID alone or enter both the App ID and App Secret. A blank secret lets the app reuse a matching local secret. Tokens and secrets stay masked.
+1. Choose **Account → Sign in → Token sign-in**, paste the user token and press Enter. The app tries existing app credentials first and discovers missing credentials automatically.
+2. If the token requires a particular app, click **Advanced** or press Tab and Enter. Supply the App ID alone or enter both the App ID and App Secret. A blank secret lets the app reuse a matching local secret. Tokens and secrets stay masked.
 3. Tab and Shift+Tab move between fields. Ctrl+U clears the current field. A failed check keeps the inputs and selects the field that needs attention. A rate limit with a server-provided wait time shows a countdown. Press Esc during validation to return to the form.
 
 ### Account center
 
-已保存 means the account exists locally. Choose 检查连接 for online token and app credential results, a masked App ID and the active route. This check never submits a password or writes the account file.
+**Saved** means the account exists locally. Choose **Check connection** for online token and app credential results, a masked App ID and the active route. This check never submits a password or writes the account file.
 
-- 管理应用凭证 validates the new app credentials and any current token before applying changes. You can also configure app credentials while signed out. Changes during a temporary session stay in memory.
-- 重新登录 authenticates again with the current account's saved email and password, or opens a prefilled token form for a token-only account. 切换账户 starts a fresh sign-in.
+- **Manage app credentials** validates the new app credentials and any current token before applying changes. You can also configure app credentials while signed out. Changes during a temporary session stay in memory.
+- **Sign in again** authenticates again with the current account's saved email and password, or opens a prefilled token form for a token-only account. **Switch account** starts a fresh sign-in.
 - Pending downloads block account switching, app credential changes and sign-out. If the queue pauses for authentication, sign in and resume from the account or task center.
 
 ## 1. Basic Download
 
-Download a track or album by providing the URL or ID:
+Pass a track or album URL, or a numeric track ID.
 
 ```bash
 # Download an album
@@ -60,7 +62,7 @@ Passing `--email` always starts a fresh password login, even for the same email.
 
 ### Browser sign-in (OAuth)
 
-Use a registered Qobuz app that allows loopback callbacks. In the TUI, choose 账户 → 登录 → 浏览器登录 and enter your App ID and App Secret. If the matching secret is already saved, enter just the App ID. Signing in resumes the pending search or download.
+Use a registered Qobuz app that allows loopback callbacks. In the TUI, choose **Account → Sign in → Browser sign-in · OAuth** and enter your App ID and App Secret. If the matching secret is already saved, enter just the App ID. Signing in resumes the pending search or download.
 
 For the CLI, set `QOBUZ_OAUTH_APP_ID` and `QOBUZ_OAUTH_APP_SECRET`, then run `qobuz-dl-go login --oauth`. Explicit `--app-id` and `--app-secret` take precedence. Omit `--email`, `--password` and `--token`. Add `--nosave` for a temporary check.
 
@@ -163,25 +165,18 @@ Check and update to the latest version:
 
 ## 10. Shell Completion
 
-Generate shell auto-completion scripts:
+Run the command for your shell. The app writes the named file in the current directory.
 
 ```bash
-# Bash
-./qobuz-dl-go completion bash > /etc/bash_completion.d/qobuz-dl-go
-
-# Zsh
-./qobuz-dl-go completion zsh > "${fpath[1]}/_qobuz-dl-go"
-
-# Fish
-./qobuz-dl-go completion fish > ~/.config/fish/completions/qobuz-dl-go.fish
-
-# PowerShell
-./qobuz-dl-go completion powershell | Out-String | Invoke-Expression
+./qobuz-dl-go completion bash        # qobuz-dl-go.bash
+./qobuz-dl-go completion zsh         # _qobuz-dl-go
+./qobuz-dl-go completion fish        # qobuz-dl-go.fish
+./qobuz-dl-go completion powershell  # qobuz-dl-go.ps1
 ```
 
 ## 📂 Configuration Files
 
-The program generates the following files in the same directory:
+The app stores these files next to the executable.
 
 *   `account.json` stores account details and locally obfuscates passwords, tokens, and app secrets. Older plaintext account files are still supported.
-*   `config.json` stores the terminal interface's directory, quality, album concurrency and connection mode when you save defaults in Settings.
+*   `config.json` stores the `language` preference (`auto`, `zh-CN` or `en`). It also records the terminal interface's directory, quality, album concurrency and connection mode when you save defaults in Settings.

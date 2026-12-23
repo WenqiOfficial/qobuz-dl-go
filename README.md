@@ -8,96 +8,79 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/WenqiOfficial/qobuz-dl-go?style=flat-square)](https://goreportcard.com/report/github.com/WenqiOfficial/qobuz-dl-go)
 [![Downloads](https://img.shields.io/github/downloads/WenqiOfficial/qobuz-dl-go/total?style=flat-square&color=green)](https://github.com/WenqiOfficial/qobuz-dl-go/releases)
 
-🚀 **Qobuz-DL Go** 是一个用 Go 语言重写的高性能 Qobuz 音乐下载器。它旨在提供比原版 Python 项目更快的下载速度、更便捷的部署方式以及更强大的功能支持。
+在终端里搜索 Qobuz、下载单曲或专辑。下载时可以继续浏览，底栏和右侧队列会同步显示进度。
 
-在终端直接运行 `qobuz-dl-go` 即可进入全屏界面。按 `/` 搜索，按 `F2` 查看后台下载，按 `Esc` 返回。也可直接使用命令行和 Web 服务。
+**[下载最新版](https://github.com/WenqiOfficial/qobuz-dl-go/releases/latest)** · [使用指南](docs/usage.md) · [登录与账户](docs/usage.md#账户中心) · [反馈问题](https://github.com/WenqiOfficial/qobuz-dl-go/issues)
 
-## ✨ 功能特性
+![中文首页，右侧是后台下载队列，底栏显示当前专辑进度](docs/images/home-zh-CN.png)
 
-*   **⚡ 高性能并发下载**：利用 Go 强大的并发模型，极大提升下载速度。
-*   **🔓 自动密钥获取**：内置自动从 Qobuz Web Player 抓取最新 `App ID` 和 `Secret` 的功能，无需手动配置。
-*   **🎧 全音质支持**：
-    *   MP3 (320kbps)
-    *   FLAC (16-bit / 44.1kHz)
-    *   FLAC (24-bit / Hi-Res 最高 192kHz)
-*   **🏷️ 完善的元数据**：
-    *   FLAC: Vorbis Comments 标签
-    *   MP3: ID3v2 标签
-*   **🎨 封面获取**：下载并嵌入高质量专辑封面。
-*   **🔐 账户管理** 支持通过 `login` 交互登录或传入邮箱密码、Token。`status` 查看本机保存的登录状态，`logout` 清除本机登录凭证。
-*   **🌐 网络支持**：全面支持 HTTP / HTTPS / SOCKS5 代理。
-*   **🚀 CDN 加速**：内置国内 CDN 加速，优化访问体验（可通过 `--nocdn` 或 `--noproxy` 禁用）。
-*   **🩺 认证诊断**：`auth doctor` 检查 App ID、Secret 与 Token，不输出敏感值。
+## 第一次使用
 
-## 🛠️ 安装与构建
+1. 下载适用于 Windows、macOS 或 Linux 的压缩包，按处理器选择 AMD64 或 ARM64。解压到可写目录。
+2. 在该目录打开终端。Windows 运行 `.\qobuz-dl-go.exe`，macOS 和 Linux 运行 `./qobuz-dl-go`。
+3. 按 `/` 搜索，或选「下载」粘贴链接。首次需要联网时按提示登录，验证成功后会继续刚才的操作。
 
-### 前置要求
-*   [Go 1.23+](https://go.dev/dl/)
+**语言** 默认跟随系统。中文系统显示简体中文，其余显示英文。在「设置 → 语言 / Language」里切换，立即生效并自动保存。英文界面可按 `4` → `5` → `2` 切回简体中文。
 
-### 源码构建
+| 操作 | 快捷键 |
+| --- | --- |
+| 选择和确认 | 方向键、`Enter`，也可按数字或点击 |
+| 搜索并切换专辑、单曲、艺人 | `/` 打开，`Tab` 切换 |
+| 查看队列、重试或取消任务 | `F2` |
+| 返回上一级或首页 | `Esc`、`F1` |
+| 重绘界面 | `Ctrl+L` |
+| 退出 | `Q` |
 
-1.  克隆仓库：
-    ```bash
-    git clone https://github.com/your-repo/qobuz-dl-go.git
-    cd qobuz-dl-go
-    ```
+## 账户和下载
 
-2.  整理依赖并构建：
-    ```bash
-    go mod tidy
-    go build -o qobuz-dl-go ./cmd/qobuz-dl
-    ```
+![账户中心显示本地保存状态、在线验证结果和连接方式](docs/images/account-zh-CN.png)
 
-## 📖 使用指南
+*两张预览图均从实际终端界面渲染，使用示例账户和任务。*
 
-详细使用说明请参考 **[使用文档](docs/usage.md)**。
+- **账户** 可用邮箱和密码或 User Token 登录。需要指定应用时，展开「高级选项」填写 App ID 和可选的 App Secret。[浏览器登录](docs/usage.md#浏览器登录oauth) 需要已注册的应用。
+- **连接** 首页离线读取本地账户。在「账户 → 检查连接」中验证 Token 和应用凭证。默认使用内置反代，`--noproxy` 可关闭，`--proxy` 独立指定传输代理。
+- **音质** 支持 MP3 320 kbps、FLAC 16 位和最高 24 位 / 192 kHz。实际音质取决于音源和账户权限。下载时写入曲目信息和可用封面，专辑可设 1–10 路并发。
+- **本地文件** `config.json` 和 `account.json` 位于程序旁。密码、Token 和密钥采用可逆混淆，请妥善保管账户文件。运行 `qobuz-dl-go tui --nosave` 可仅在本次会话中使用新凭证。
 
-快速开始：
+## 命令行
 
 ```bash
-# 登录并查看本地状态
 ./qobuz-dl-go login
 ./qobuz-dl-go status
-
-# 下载专辑
-./qobuz-dl-go dl https://play.qobuz.com/album/xxx
-
-# 搜索并下载
 ./qobuz-dl-go search "Mili"
-
-# 在线检查认证状态
+./qobuz-dl-go dl https://play.qobuz.com/album/j3wq4jjuhznjb -q 6
 ./qobuz-dl-go auth doctor
-
-# 在本机退出账户
-./qobuz-dl-go logout
-
-# 查看帮助
 ./qobuz-dl-go --help
 ```
 
-## 📂 配置文件
+`status` 只读本地记录，`auth doctor` 在线检查连接，`logout` 清除本机登录记录。运行 `serve --help` 可查看流媒体服务选项。
 
-程序运行后会在同级目录下生成以下文件：
+## 从源码构建
 
-*   `account.json` 保存账户信息，其中的密码、Token 和 App Secret 会在本地混淆。`login --nosave` 只在当前进程使用凭证。
-*   `config.json` 保存终端界面的默认下载目录、音质、并发数和连接方式。
+需要 [Go 1.25.5 或更高版本](https://go.dev/dl/)。
 
-## ⚠️ 免责声明
+```bash
+git clone https://github.com/WenqiOfficial/qobuz-dl-go.git
+cd qobuz-dl-go
+go build -o qobuz-dl-go ./cmd/qobuz-dl
+```
+
+## 免责声明
 
 本项目仅供技术研究和教育用途。请勿用于侵犯版权或商业用途。使用本项目所产生的任何法律后果由使用者自行承担。请支持正版音乐。
 
-## 👍 感谢项目
+## 感谢项目
 
 本项目使用或参考了以下开源项目和库，感谢：
 
 *   [qobuz-dl (Python)](https://github.com/vitiko98/qobuz-dl) - 使用 Python 语言的 Qobuz 下载器
+*   [tcell](https://github.com/gdamore/tcell) - 终端绘制和键鼠输入
 *   [Cobra](https://github.com/spf13/cobra) - 用于构建命令行应用的库
 *   [Echo](https://github.com/labstack/echo) - 高性能、极简的 Go Web 框架
 *   [Req](https://github.com/imroc/req) - 简洁易用的 Go HTTP 客户端
-*   [MPB](https://github.com/vbauerster/mpb) - 终端多进度条库
-*   [Go-Flac](https://github.com/mewkiz/flac) - FLAC 音频解码库
+*   [Go-Flac](https://github.com/go-flac/go-flac) - FLAC 音频解码库
 
-## 🛠️ 贡献指南
+## 贡献指南
 
 欢迎任何形式的贡献！无论是报告问题、提出功能请求，还是提交代码改进，都非常感谢。请遵循以下步骤：
 1.  Fork 本仓库。
@@ -112,7 +95,7 @@
 
 请确保在提交代码前运行 `go fmt` 以保持代码风格一致。
 
-## ⭐ Star
+## Star
 
 <a href="https://star-history.com/#WenqiOfficial/qobuz-dl-go&Date">
  <picture>
@@ -122,11 +105,11 @@
  </picture>
 </a>
 
-## 📜 许可证
+## 许可证
 
 本项目采用 GPL v3 许可证。详情请参阅 [LICENSE](LICENSE) 文件。
 
-## ☕ 赞助我
+## 赞助我
 
 项目中使用了个人自建CDN，如果觉得这个项目对你有帮助，可以考虑用一杯咖啡支持一下CDN的维护：
 

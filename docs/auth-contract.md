@@ -100,7 +100,8 @@ test track.
 
 | Result | Classification | Action |
 | --- | --- | --- |
-| 200 | Valid secret | Continue. |
+| 200 with a JSON media URL (HTTP or HTTPS) | Valid secret | Continue. |
+| 200 with HTML, malformed JSON or an invalid URL | Invalid response | Report the response problem without rotating credentials. |
 | 400 with `Invalid Request Signature` | Invalid secret | Refresh bundle credentials and retry once. |
 | 401 | Valid secret, missing/expired user token | Continue to token validation; do not refresh the secret. |
 | 401 with an App ID rejection message | Inconclusive App ID failure | Report the mismatch; do not rotate the secret. |

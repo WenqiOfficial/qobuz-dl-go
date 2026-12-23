@@ -6,6 +6,8 @@
 
 在交互式终端运行 `qobuz-dl-go` 或 `qobuz-dl-go tui`。方向键和 Enter、数字键、鼠标均可选取菜单。按 `Esc` 返回，`F1` 回到首页，`Q` 退出。
 
+界面默认跟随系统语言。中文环境使用简体中文，其他环境和无法识别的语言使用英文。在「设置 → 语言 / Language」选择「跟随系统」、简体中文或 English。选择后会立即切换，并单独写入程序旁的 `config.json`，无需再保存默认设置。按 `Ctrl+L` 可重绘当前界面。
+
 按 `/` 搜索，用 Tab 切换专辑、单曲和艺人。选中曲目或专辑后按 Enter 确认下载。宽屏右侧显示队列，窄屏可从底栏进入任务中心。按 `F2` 查看任务、取消或重试，遇到待确认的试听片段时按 `F2` 决定下载或跳过。下载在当前进程内运行，退出时会提示取消未完成的任务。
 
 首页离线读取本地账户。首次搜索或下载时会验证登录状态。登录成功后选择「记住此账户」或「仅本次使用」，程序会继续刚才的操作。`tui --nosave` 只在当前窗口使用新凭证。
@@ -26,7 +28,7 @@
 
 ## 1. 基础下载
 
-下载单曲或专辑，只需提供 URL 或 ID：
+传入单曲或专辑链接，也可以直接输入单曲 ID。
 
 ```bash
 # 下载专辑
@@ -161,25 +163,18 @@
 
 ## 10. Shell 补全
 
-生成 Shell 自动补全脚本：
+选择对应的命令。程序直接将脚本写入当前目录，文件名见右侧注释。
 
 ```bash
-# Bash
-./qobuz-dl-go completion bash > /etc/bash_completion.d/qobuz-dl-go
-
-# Zsh
-./qobuz-dl-go completion zsh > "${fpath[1]}/_qobuz-dl-go"
-
-# Fish
-./qobuz-dl-go completion fish > ~/.config/fish/completions/qobuz-dl-go.fish
-
-# PowerShell
-./qobuz-dl-go completion powershell | Out-String | Invoke-Expression
+./qobuz-dl-go completion bash        # qobuz-dl-go.bash
+./qobuz-dl-go completion zsh         # _qobuz-dl-go
+./qobuz-dl-go completion fish        # qobuz-dl-go.fish
+./qobuz-dl-go completion powershell  # qobuz-dl-go.ps1
 ```
 
 ## 📂 配置文件
 
-程序运行后会在同级目录下生成以下文件：
+配置和账户文件保存在可执行文件所在的目录。
 
 *   `account.json` 保存账户信息，其中的密码、Token 和 App Secret 会在本地混淆。旧版明文账户文件可以继续使用。
-*   `config.json` 在设置页选择「保存为默认设置」后，记录终端界面的下载目录、音质、专辑并发数和连接方式。
+*   `config.json` 的 `language` 可为 `auto`、`zh-CN` 或 `en`。在设置页选择「保存为默认设置」后，记录终端界面的下载目录、音质、专辑并发数和连接方式。

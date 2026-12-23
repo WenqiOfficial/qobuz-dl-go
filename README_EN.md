@@ -8,96 +8,79 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/WenqiOfficial/qobuz-dl-go?style=flat-square)](https://goreportcard.com/report/github.com/WenqiOfficial/qobuz-dl-go)
 [![Downloads](https://img.shields.io/github/downloads/WenqiOfficial/qobuz-dl-go/total?style=flat-square&color=green)](https://github.com/WenqiOfficial/qobuz-dl-go/releases)
 
-🚀 **Qobuz-DL Go** is a high-performance Qobuz music downloader rewritten in Go. It aims to provide faster download speeds, easier deployment, and more powerful features than the original Python version.
+Search Qobuz and download tracks or albums from your terminal. Keep browsing while the sidebar and status bar show download progress.
 
-Run `qobuz-dl-go` in a terminal to open the full-screen interface. Press `/` to search, `F2` to manage background downloads, and `Esc` to go back. You can also run individual commands or start the web service.
+**[Download the latest release](https://github.com/WenqiOfficial/qobuz-dl-go/releases/latest)** · [Usage guide](docs/usage_en.md) · [Account settings](docs/usage_en.md#account-center) · [Report an issue](https://github.com/WenqiOfficial/qobuz-dl-go/issues)
 
-## ✨ Features
+![English home screen with the download queue and current album progress](docs/images/home-en.png)
 
-*   **⚡ High-Performance Concurrent Downloads**: Leverages Go's powerful concurrency model for dramatically faster downloads.
-*   **🔓 Automatic Secret Fetching**: Built-in functionality to automatically scrape the latest `App ID` and `Secret` from the Qobuz Web Player - no manual configuration needed.
-*   **🎧 Full Audio Quality Support**:
-    *   MP3 (320kbps)
-    *   FLAC (16-bit / 44.1kHz)
-    *   FLAC (24-bit / Hi-Res up to 192kHz)
-*   **🏷️ Complete Metadata**:
-    *   FLAC: Vorbis Comments tags
-    *   MP3: ID3v2 tags
-*   **🎨 Cover Art**: Downloads and embeds high-quality album artwork.
-*   **🔐 Account management** includes interactive, password, and token sign-in with `login`. Use `status` to inspect the saved session and `logout` to sign out locally.
-*   **🌐 Network Support**: Full HTTP / HTTPS / SOCKS5 proxy support.
-*   **🚀 CDN Acceleration**: Built-in CDN proxy for optimized access in China (can be disabled with `--nocdn` or `--noproxy`).
-*   **🩺 Authentication Diagnostics**: `auth doctor` checks App ID, Secret, and token without printing sensitive values.
+## Get started
 
-## 🛠️ Installation & Build
+1. Choose the Windows, macOS or Linux archive for your processor (AMD64 or ARM64). Extract it to a writable folder.
+2. Open a terminal in that folder. Run `.\qobuz-dl-go.exe` on Windows or `./qobuz-dl-go` on macOS and Linux.
+3. Press `/` to search or select **Download** to paste a link. Sign in when prompted. The app then resumes your search or download.
 
-### Prerequisites
-*   [Go 1.23+](https://go.dev/dl/)
+**Language** follows the system by default. Chinese locales use Simplified Chinese. Other locales use English. Choose **Settings → Language / 语言** to change and save your preference immediately. From the Chinese home screen, press `4` → `5` → `3` for English.
 
-### Build from Source
+| Action | Shortcut |
+| --- | --- |
+| Select an item | Arrow keys and `Enter`, a number key or a click |
+| Search albums, tracks or artists | `/` to open, `Tab` to switch |
+| View the queue, retry or cancel | `F2` |
+| Go back or return home | `Esc` or `F1` |
+| Redraw the screen | `Ctrl+L` |
+| Quit | `Q` |
 
-1.  Clone the repository:
-    ```bash
-    git clone https://github.com/WenqiOfficial/qobuz-dl-go.git
-    cd qobuz-dl-go
-    ```
+## Account and downloads
 
-2.  Install dependencies and build:
-    ```bash
-    go mod tidy
-    go build -o qobuz-dl-go ./cmd/qobuz-dl
-    ```
+![Account details with saved session status, online checks and connection mode](docs/images/account-en.png)
 
-## 📖 Usage Guide
+*Both previews show the terminal interface rendered with a sample account and queue.*
 
-For detailed usage instructions, please refer to the **[Usage Documentation](docs/usage_en.md)**.
+- **Sign-in** accepts an email and password or a user token. Open **Advanced** to specify an App ID and an optional App Secret. [Browser sign-in](docs/usage_en.md#browser-sign-in-oauth) requires a registered app.
+- **Connection** checks are available under **Account → Check connection**. The home screen reads local data offline. Use `--noproxy` to disable the built-in reverse proxy. Set a separate transport proxy with `--proxy`.
+- **Audio** options include MP3 at 320 kbps and FLAC from 16-bit to 24-bit / 192 kHz, subject to availability and account access. Downloads include metadata and available artwork. Choose 1–10 concurrent tracks per album.
+- **Local data** lives in `config.json` and `account.json` next to the executable. Passwords, tokens and secrets are reversibly obfuscated. Keep the account file private. Use `qobuz-dl-go tui --nosave` to keep new credentials in memory.
 
-Quick Start:
+## Command line
 
 ```bash
-# Sign in and check the local session
 ./qobuz-dl-go login
 ./qobuz-dl-go status
-
-# Download an album
-./qobuz-dl-go dl https://play.qobuz.com/album/xxx
-
-# Search and download
 ./qobuz-dl-go search "Mili"
-
-# Check authentication online
+./qobuz-dl-go dl https://play.qobuz.com/album/j3wq4jjuhznjb -q 6
 ./qobuz-dl-go auth doctor
-
-# Sign out on this device
-./qobuz-dl-go logout
-
-# View help
 ./qobuz-dl-go --help
 ```
 
-## 📂 Configuration Files
+Use `status` to read the local account, `auth doctor` to check the connection online and `logout` to clear local sign-in details. Run `serve --help` for streaming server options.
 
-The program generates the following files in the same directory:
+## Build from source
 
-*   `account.json` stores account details and locally obfuscates passwords, tokens, and app secrets. `login --nosave` keeps credentials for the current process only.
-*   `config.json` stores the terminal interface's download directory, quality, concurrency and connection preferences.
+Requires [Go 1.25.5 or later](https://go.dev/dl/).
 
-## ⚠️ Disclaimer
+```bash
+git clone https://github.com/WenqiOfficial/qobuz-dl-go.git
+cd qobuz-dl-go
+go build -o qobuz-dl-go ./cmd/qobuz-dl
+```
+
+## Disclaimer
 
 This project is for technical research and educational purposes only. Do not use for copyright infringement or commercial purposes. Users are solely responsible for any legal consequences arising from the use of this project. Please support legitimate music.
 
-## 👍 Acknowledgments
+## Acknowledgments
 
 This project uses or references the following open-source projects and libraries:
 
 *   [qobuz-dl (Python)](https://github.com/vitiko98/qobuz-dl) - Python-based Qobuz downloader
+*   [tcell](https://github.com/gdamore/tcell) - Terminal screen and input handling
 *   [Cobra](https://github.com/spf13/cobra) - Library for building CLI applications
 *   [Echo](https://github.com/labstack/echo) - High-performance, minimalist Go web framework
 *   [Req](https://github.com/imroc/req) - Simple and elegant Go HTTP client
-*   [MPB](https://github.com/vbauerster/mpb) - Multi-progress bar library for terminals
-*   [Go-Flac](https://github.com/mewkiz/flac) - FLAC audio decoding library
+*   [Go-Flac](https://github.com/go-flac/go-flac) - FLAC audio decoding library
 
-## 🛠️ Contributing
+## Contributing
 
 Contributions of any kind are welcome! Whether it's reporting issues, suggesting features, or submitting code improvements, we appreciate it. Please follow these steps:
 
@@ -109,7 +92,7 @@ Contributions of any kind are welcome! Whether it's reporting issues, suggesting
 
 Please run `go fmt` before submitting code to maintain consistent code style.
 
-## ⭐ Star History
+## Star History
 
 <a href="https://star-history.com/#WenqiOfficial/qobuz-dl-go&Date">
  <picture>
@@ -119,18 +102,13 @@ Please run `go fmt` before submitting code to maintain consistent code style.
  </picture>
 </a>
 
-## 📜 License
+## License
 
 This project is licensed under the GPL v3 License. See the [LICENSE](LICENSE) file for details.
 
-## ☕ Support Me
+## Support Me
 
 This project uses a self-hosted CDN. If you find it helpful, consider buying me a coffee to support CDN maintenance:
 
 - [Afdian](https://afdian.com/a/wenqiofficial)
 - [Donate](https://blog.wenqi.icu/donate)
-
-
-## ❗ Caution
-
-This document is translated from Chinese to English for broader accessibility. While efforts have been made to ensure accuracy, some nuances may be lost in translation. Please refer to the original Chinese version for the most precise information.Welcome to report any translation issues or suggest improvements.

@@ -3,9 +3,11 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
+	"github.com/WenqiOfficial/qobuz-dl-go/internal/api"
 	"github.com/WenqiOfficial/qobuz-dl-go/internal/engine"
 
 	"github.com/labstack/echo/v4"
@@ -48,6 +50,9 @@ func newServer(eng *engine.Engine) *echo.Echo {
 		// Echo tracks whether any audio has already been sent.
 		_, err := eng.StreamTrack(c.Request().Context(), trackID, quality, c.Response(), nil)
 		if err != nil {
+			if !c.Response().Committed && (errors.Is(err, api.ErrTrackUnavailable) || errors.Is(err, engine.ErrPreviewSkipped)) {
+				return c.String(http.StatusForbidden, "Full track unavailable")
+			}
 			c.Logger().Errorf("Stream error: %v", err)
 			if !c.Response().Committed {
 				c.Response().Header().Del(echo.HeaderContentType)
